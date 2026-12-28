@@ -1,8 +1,8 @@
-# UniXNU-Hermes
+# NativeHexagon
 
 **在 UniXNU 上，让原生 Core ML 应用通过虚拟 Apple Neural Engine 接口调用高通 Hexagon。**
 
-Hermes 从 [Y700 的 R175m 版本](https://github.com/PiPiGaui/UniXNU-baldur/tree/c6d5e64be9fa943d23234dba99f59416b5966436) 独立出来。目标是让不同骁龙设备共用模型解析、图调度和算子代码。首版保留原文件名、许可标记和接口，方便与[真机验证记录](https://github.com/PiPiGaui/UniXNU-baldur/blob/c6d5e64be9fa943d23234dba99f59416b5966436/records/2026-12-27-r175m.md)逐项对照。
+NativeHexagon 从 [Y700 的 R175m 版本](https://github.com/PiPiGaui/UniXNU-baldur/tree/c6d5e64be9fa943d23234dba99f59416b5966436) 独立出来。目标是让不同骁龙设备共用模型解析、图调度和算子代码。首版保留原文件名、许可标记和接口，方便与[真机验证记录](https://github.com/PiPiGaui/UniXNU-baldur/blob/c6d5e64be9fa943d23234dba99f59416b5966436/records/2026-12-27-r175m.md)逐项对照。
 
 ## 一次推理经过哪些组件
 
