@@ -369,6 +369,59 @@ static int row(Op d,const H *x,const H *w,H *y)
     if(elem_hvx(o,k,x,w,y))
         return 0;
 
+#ifdef __HVX__
+    if((o==LN||o==RMS)&&k>=64) {
+        const V one=Q6_Vh_vsplat_R(0x3c00);
+        const V zero=Q6_V_vzero();
+        V sx_lo=zero,sx_hi=zero,s2_lo=zero,s2_hi=zero;
+        float tail_x=0.0f,tail_x2=0.0f;
+        U i=0;
+        for(;i+64<=k;i+=64) {
+            V vx=load128(x+i);
+            if(o==LN) madd(vx,one,&sx_lo,&sx_hi);
+            madd(vx,vx,&s2_lo,&s2_hi);
+        }
+        for(;i<k;i++) {
+            float a=(float)x[i];
+            if(o==LN) tail_x+=a;
+            tail_x2+=a*a;
+        }
+        mu=o==LN?(reduce_fp32(sx_lo,sx_hi)+tail_x)/(float)k:0.0f;
+        float var=(reduce_fp32(s2_lo,s2_hi)+tail_x2)/(float)k-mu*mu;
+        if(var<0.0f) var=0.0f;
+        s=1.0f/sqrtf(var+d.a);
+        int bits;
+        cp(&bits,&mu,4);
+        V vmu=Q6_Vqf32_vadd_VsfVsf(Q6_V_vsplat_R(bits),zero);
+        cp(&bits,&s,4);
+        V vinv=Q6_Vqf32_vadd_VsfVsf(Q6_V_vsplat_R(bits),zero);
+        for(i=0;i+64<=k;i+=64) {
+            HVX_VectorPair px=Q6_Wqf32_vmpy_VhfVhf(load128(x+i),one);
+            HVX_VectorPair pw=Q6_Wqf32_vmpy_VhfVhf(load128(w+i),one);
+            V lo=Q6_V_lo_W(px),hi=Q6_V_hi_W(px);
+            if(o==LN) {
+                lo=Q6_Vqf32_vsub_Vqf32Vqf32(lo,vmu);
+                hi=Q6_Vqf32_vsub_Vqf32Vqf32(hi,vmu);
+            }
+            lo=Q6_Vqf32_vmpy_Vqf32Vqf32(Q6_Vqf32_vmpy_Vqf32Vqf32(lo,vinv),Q6_V_lo_W(pw));
+            hi=Q6_Vqf32_vmpy_Vqf32Vqf32(Q6_Vqf32_vmpy_Vqf32Vqf32(hi,vinv),Q6_V_hi_W(pw));
+            if(o==LN) {
+                HVX_VectorPair pb=Q6_Wqf32_vmpy_VhfVhf(load128(w+k+i),one);
+                lo=Q6_Vqf32_vadd_Vqf32Vqf32(lo,Q6_V_lo_W(pb));
+                hi=Q6_Vqf32_vadd_Vqf32Vqf32(hi,Q6_V_hi_W(pb));
+            }
+            V out=Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(hi,lo));
+            cp(y+i,&out,128);
+        }
+        for(;i<k;i++) {
+            float a=(float)x[i];
+            if(o==LN) y[i]=(H)((a-mu)*s*(float)w[i]+(float)w[k+i]);
+            else y[i]=(H)(a*s*(float)w[i]);
+        }
+        return 0;
+    }
+#endif
+
     if(o==LN||o==RMS) {
         if(o==LN) {
             for(U i=0;i<k;i++)
