@@ -1,0 +1,285 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "NativeAneBackend.h"
+#include "NativeAnePlan.h"
+
+#define QCOM_HTP_MAX_OPS       64U
+#define QCOM_HTP_EXEC_OPS_SC   UINT32_C(0x03030100)
+#define QCOM_HTP_OUTPUT_REF    UINT32_C(0x80000000)
+
+#define QCOM_HTP_ENOMEM        12
+#define QCOM_HTP_EINVAL        22
+#define QCOM_HTP_EOVERFLOW     75
+#define QCOM_HTP_ENOTSUP       95
+#define QCOM_HTP_ESTALE        116
+
+struct qcom_htp_op {
+	uint32_t op, x, w, y, m, n, k, ih, iw, r, s, t, p;
+	float a;
+};
+_Static_assert(sizeof(struct qcom_htp_op) == 56U, "QcomHtp Op ABI");
+
+struct baldur_cdsp_karg {
+	void    *ptr;
+	uint32_t len;
+	int      is_dma;
+	uint32_t dma_iova;
+	uint32_t dma_span;
+};
+
+struct qcom_htp_transport {
+	void    *session;
+	uint32_t skel_handle;
+	uint32_t target_arch;
+	uint32_t workers;
+	int (*invoke_kargs)(void *sess, uint32_t handle, uint32_t sc,
+	                    struct baldur_cdsp_karg *args, uint32_t nbufs,
+	                    uint32_t timeout_ms, int32_t *dsp_rv);
+	uint64_t (*now_ns)(void);
+};
+
+struct qcom_htp_ctx {
+	struct qcom_htp_transport t;
+	uint64_t gen;
+};
+
+struct qcom_htp_model {
+	uint32_t ops_bytes;
+	uint32_t op_count;
+	struct qcom_htp_op ops[];
+};
+
+static int qcom_htp_probe(void *dev, struct native_ane_caps *caps)
+{
+	const struct qcom_htp_transport *t = dev;
+	if (!t || !t->session || !t->invoke_kargs || !caps)
+		return -QCOM_HTP_EINVAL;
+
+	memset(caps, 0, sizeof(*caps));
+	caps->abi_version  = NATIVE_ANE_BACKEND_ABI_VERSION;
+	caps->target_arch  = t->target_arch;
+	caps->vector_bytes = 128U;
+	caps->workers      = t->workers;
+	caps->max_ops      = QCOM_HTP_MAX_OPS;
+	caps->max_k        = 8192U;
+	caps->op_mask = (1ULL << NATIVE_ANE_OP_ADD) |
+	                (1ULL << NATIVE_ANE_OP_MUL) |
+	                (1ULL << NATIVE_ANE_OP_RELU) |
+	                (1ULL << NATIVE_ANE_OP_LAYERNORM) |
+	                (1ULL << NATIVE_ANE_OP_RMSNORM) |
+	                (1ULL << NATIVE_ANE_OP_SOFTMAX) |
+	                (1ULL << NATIVE_ANE_OP_SILU) |
+	                (1ULL << NATIVE_ANE_OP_GELU);
+	return 0;
+}
+
+static int qcom_htp_open(void *dev, void **ctx_out)
+{
+	const struct qcom_htp_transport *t = dev;
+	struct qcom_htp_ctx *ctx;
+	if (!ctx_out) return -QCOM_HTP_EINVAL;
+	*ctx_out = NULL;
+	if (!t || !t->session || !t->invoke_kargs)
+		return -QCOM_HTP_EINVAL;
+	ctx = malloc(sizeof(*ctx));
+	if (!ctx) return -QCOM_HTP_ENOMEM;
+	ctx->t = *t;
+	ctx->gen = 1ULL;
+	*ctx_out = ctx;
+	return 0;
+}
+
+static void qcom_htp_close(void *opaque) { free(opaque); }
+
+static int qcom_htp_opcode_supported(uint32_t opcode)
+{
+	switch (opcode) {
+	case NATIVE_ANE_OP_ADD:
+	case NATIVE_ANE_OP_MUL:
+	case NATIVE_ANE_OP_RELU:
+	case NATIVE_ANE_OP_LAYERNORM:
+	case NATIVE_ANE_OP_RMSNORM:
+	case NATIVE_ANE_OP_SOFTMAX:
+	case NATIVE_ANE_OP_SILU:
+	case NATIVE_ANE_OP_GELU:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int qcom_htp_prepare(void *opaque, const void *plan_buf,
+                            size_t plan_len, void **model_out)
+{
+	const struct qcom_htp_ctx *ctx = opaque;
+	const unsigned char *base = plan_buf;
+	struct native_ane_plan_header_v1 hdr;
+	const char *err = NULL;
+	struct qcom_htp_model *model;
+	uint32_t outputs[QCOM_HTP_MAX_OPS];
+	uint32_t out_offsets[QCOM_HTP_MAX_OPS];
+	uint64_t cur_offset = 0ULL;
+	size_t ops_bytes;
+	uint32_t i;
+	int rc;
+
+	if (!model_out) return -QCOM_HTP_EINVAL;
+	*model_out = NULL;
+	if (!ctx || !plan_buf) return -QCOM_HTP_EINVAL;
+
+	rc = native_ane_plan_validate(plan_buf, plan_len, &err);
+	if (rc) return rc;
+	if (plan_len < sizeof(hdr)) return -QCOM_HTP_EINVAL;
+
+	memcpy(&hdr, base, sizeof(hdr));
+	if (hdr.op_count == 0U || hdr.op_count > QCOM_HTP_MAX_OPS)
+		return -QCOM_HTP_EINVAL;
+	if (hdr.target_id != ctx->t.target_arch)
+		return -QCOM_HTP_ENOTSUP;
+
+	ops_bytes = (size_t)hdr.op_count * sizeof(struct qcom_htp_op);
+	model = calloc(1U, sizeof(*model) + ops_bytes);
+	if (!model) return -QCOM_HTP_ENOMEM;
+	model->ops_bytes = (uint32_t)ops_bytes;
+	model->op_count = hdr.op_count;
+
+	for (i = 0U; i < hdr.op_count; ++i) {
+		struct native_ane_op_v1 src;
+		struct native_ane_tensor_v1 out;
+		struct qcom_htp_op *dst = &model->ops[i];
+		uint32_t j;
+
+		memcpy(&src, base + hdr.ops_offset + (size_t)i * sizeof(src), sizeof(src));
+		if (!qcom_htp_opcode_supported(src.opcode)) { rc = -QCOM_HTP_ENOTSUP; goto fail; }
+		if (src.output >= hdr.tensor_count) { rc = -QCOM_HTP_EINVAL; goto fail; }
+
+		memcpy(&out, base + hdr.tensors_offset + (size_t)src.output * sizeof(out), sizeof(out));
+		if (out.byte_size == 0U || out.dims[0] == 0U) { rc = -QCOM_HTP_EINVAL; goto fail; }
+		if (cur_offset >= QCOM_HTP_OUTPUT_REF || out.byte_size > QCOM_HTP_OUTPUT_REF - cur_offset) {
+			rc = -QCOM_HTP_EOVERFLOW;
+			goto fail;
+		}
+
+		dst->op = src.opcode;
+		dst->m = 1U;
+		dst->n = 1U;
+		dst->k = out.dims[0];
+		dst->y = (uint32_t)cur_offset;
+
+		if (src.input[0] != NATIVE_ANE_INPUT_UNUSED) {
+			for (j = i; j != 0U; --j) {
+				const uint32_t prev = j - 1U;
+				if (src.input[0] == outputs[prev]) {
+					dst->x = QCOM_HTP_OUTPUT_REF | out_offsets[prev];
+					break;
+				}
+			}
+		}
+
+		outputs[i] = src.output;
+		out_offsets[i] = (uint32_t)cur_offset;
+		cur_offset += out.byte_size;
+	}
+
+	*model_out = model;
+	return 0;
+
+fail:
+	free(model);
+	return rc;
+}
+
+static void qcom_htp_release_model(void *opaque, void *model)
+{
+	(void)opaque;
+	free(model);
+}
+
+static int qcom_htp_buffer_arg(struct baldur_cdsp_karg *arg,
+                               const struct native_ane_buffer *buf)
+{
+	if (!buf || buf->size == 0U || (!buf->cpu_va && buf->handle == 0U))
+		return -QCOM_HTP_EINVAL;
+	if (buf->size > UINT32_MAX)
+		return -QCOM_HTP_EOVERFLOW;
+
+	arg->ptr      = buf->cpu_va;
+	arg->len      = (uint32_t)buf->size;
+	arg->is_dma   = (buf->handle != 0U);
+	arg->dma_iova = arg->is_dma ? (uint32_t)buf->gpu_or_iova : 0U;
+	arg->dma_span = arg->is_dma ? arg->len : 0U;
+	return 0;
+}
+
+static int qcom_htp_submit(void *opaque, void *model_ptr,
+                           struct native_ane_job *job)
+{
+	struct qcom_htp_ctx *ctx = opaque;
+	struct qcom_htp_model *model = model_ptr;
+	struct baldur_cdsp_karg args[4] = { {0} };
+	uint64_t start_ns = 0ULL, latency_ns = 0ULL;
+	int32_t dsp_rv = 0;
+	int rc;
+
+	if (!ctx || !model || !job) return -QCOM_HTP_EINVAL;
+	if (job->generation != ctx->gen || job->completed != 0) return -QCOM_HTP_ESTALE;
+	if (job->input_count < 1U || job->output_count < 1U || !job->inputs || !job->outputs)
+		return -QCOM_HTP_EINVAL;
+
+	args[0].ptr = model->ops;
+	args[0].len = model->ops_bytes;
+	rc = qcom_htp_buffer_arg(&args[1], &job->inputs[0]);
+	if (rc) return rc;
+	rc = qcom_htp_buffer_arg(&args[2], &job->inputs[job->input_count > 1U ? 1U : 0U]);
+	if (rc) return rc;
+	rc = qcom_htp_buffer_arg(&args[3], &job->outputs[0]);
+	if (rc) return rc;
+
+	if (ctx->t.now_ns) start_ns = ctx->t.now_ns();
+	rc = ctx->t.invoke_kargs(ctx->t.session, ctx->t.skel_handle,
+	                         QCOM_HTP_EXEC_OPS_SC, args, 4U,
+	                         (uint32_t)job->timeout_ms, &dsp_rv);
+	if (ctx->t.now_ns) {
+		const uint64_t end_ns = ctx->t.now_ns();
+		if (end_ns >= start_ns) latency_ns = end_ns - start_ns;
+	}
+	return native_ane_job_complete(job, ctx->gen, rc ? rc : dsp_rv, latency_ns);
+}
+
+static int qcom_htp_cancel(void *opaque, struct native_ane_job *job)
+{
+	struct qcom_htp_ctx *ctx = opaque;
+	return ctx ? native_ane_job_complete(job, ctx->gen, -125, 0ULL) : -QCOM_HTP_EINVAL;
+}
+
+static int qcom_htp_recover(void *opaque, uint64_t *new_generation)
+{
+	struct qcom_htp_ctx *ctx = opaque;
+	if (!ctx || !new_generation) return -QCOM_HTP_EINVAL;
+	*new_generation = ++ctx->gen;
+	return 0;
+}
+
+static const struct native_ane_backend_ops qcom_htp_backend_ops = {
+	.abi_version = NATIVE_ANE_BACKEND_ABI_VERSION,
+	.struct_size = (uint32_t)sizeof(struct native_ane_backend_ops),
+	.name        = "qcom-htp",
+	.probe       = qcom_htp_probe,
+	.open        = qcom_htp_open,
+	.close       = qcom_htp_close,
+	.prepare     = qcom_htp_prepare,
+	.release     = qcom_htp_release_model,
+	.submit      = qcom_htp_submit,
+	.cancel      = qcom_htp_cancel,
+	.recover     = qcom_htp_recover,
+};
+
+const struct native_ane_backend_ops *native_ane_qcom_htp_backend(void);
+const struct native_ane_backend_ops *native_ane_qcom_htp_backend(void)
+{
+	return &qcom_htp_backend_ops;
+}
