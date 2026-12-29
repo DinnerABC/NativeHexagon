@@ -693,7 +693,7 @@ int main(void)
 
 	printf("HTP get_caps: ABI=%u arch=%u HVX=%u workers=%u max_ops=%u\n",
 	       caps[0], caps[1], caps[2], caps[3], caps[7]);
-	if (caps[0] != 1U || caps[1] != 81U || caps[2] != 128U) {
+	if (caps[0] != 1U || caps[1] != 73U || caps[2] != 128U) {
 		rc = AEE_EFAILED;
 		goto done;
 	}
