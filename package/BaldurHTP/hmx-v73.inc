@@ -3,7 +3,10 @@
 #include <HAP_power.h>
 extern void hmx_dot(const H *,const H *,H *,U,const U *);
 extern L HAP_perf_get_time_us(void);
-static U hmx_busy, hmx_client;
+static U hmx_client;
+#if BH_WORKERS == 1
+static U busy;
+#endif
 
 #include <hexagon_types.h>
 #include <hexagon_protos.h>
@@ -41,7 +44,7 @@ static void unpack_tiles(const H *c,H *y,U n)
     }
 }
 
-static int hmx_execute(BhRpcArg *p,int compute)
+static int hmx_execute(BhRpcArg *p,int compute,int *status)
 {
     U n=0;
     if (compute) {
@@ -52,8 +55,8 @@ static int hmx_execute(BhRpcArg *p,int compute)
             if (!p[i].buf.pv || p[i].buf.nLen!=n*n*2) return BAD;
     }
     BhRpcBuf out=p[compute?3:0].buf;
-    if (!out.pv || out.nLen!=128+n*n*2) return BAD;
-    int *r=out.pv;
+    if (!out.pv || out.nLen!=(status?0:128)+n*n*2) return BAD;
+    int *r=status?status:out.pv;
     for (int i=0;i<32;++i) r[i]=-1;
     r[0]=73;
     HAP_power_request_t vote={0};
@@ -93,7 +96,7 @@ static int hmx_execute(BhRpcArg *p,int compute)
         for(U i=0;i<n/32;++i) for(U j=0;j<n/32;++j)
             hmx_dot(a+i*n*32,b+j*n*32,c+(i*n/32+j)*1024,n*64-1,scale);
         L dot=HAP_perf_get_time_us();
-        H *y=(H *)(r+32);
+        H *y=status?(H *)out.pv:(H *)(r+32);
         if(vec) unpack_tiles(c,y,n);
         else for(U i=0;i<n;++i) for(U j=0;j<n;++j)
             y[i*n+j]=c[(i/32*n/32+j/32)*1024+(i%32)/2*64+(j%32)*2+i%2];
@@ -107,4 +110,21 @@ cleanup:
     if(ctx) r[9]=HAP_compute_res_release(ctx);
     r[10]=HAP_power_destroy(&hmx_client);
     return 0;
+}
+
+// Existing method 3 already validated shape and byte ranges. Never
+// narrow MM32 or change fused op semantics. Fall back on failed acquisition
+// only after all acquired resources have been released successfully.
+static int hmx_job(const Job *job)
+{
+    U n=job->d.n;
+    BhRpcArg a[4]={0};
+    a[0].buf=(BhRpcBuf){&n,sizeof(n)};
+    a[1].buf=(BhRpcBuf){(void *)job->x,job->z.xb};
+    a[2].buf=(BhRpcBuf){(void *)job->w,job->z.wb};
+    a[3].buf=(BhRpcBuf){job->y,job->z.yb};
+    int r[32];
+    if(hmx_execute(a,1,r)) return BAD;
+    if(r[10] || (r[5]==1 && r[9]) || (r[7]==0 && (r[8] || r[15]))) return BAD;
+    return r[7]==0 ? 0 : -1;
 }

@@ -252,6 +252,10 @@ static int run_partitioned(const Job *job)
     return rc;
 }
 
+#if defined(__hexagon__) && defined(BH_HMX_PROBE)
+#include "hmx-v73.inc"
+#endif
+
 static int exec_plan(const Op *plan, U cnt,
                      const B *x, U nx,
                      const B *w, U nw,
@@ -281,6 +285,14 @@ static int exec_plan(const Op *plan, U cnt,
     }
 
 #ifdef __hexagon__
+#if defined(BH_HMX_PROBE) && BH_WORKERS > 1
+    if(cnt==1 && jobs[0].d.op==MM && jobs[0].d.m==jobs[0].d.n &&
+       jobs[0].d.k==jobs[0].d.n && jobs[0].d.n>=128 && jobs[0].d.n<=512 &&
+       !(jobs[0].d.n%64)) {
+        int result=hmx_job(jobs);
+        if(result!=-1) return result;
+    }
+#endif
     if (qurt_hvx_lock(1) != 0) return 1;
 #endif
     int rc = 0;
@@ -359,9 +371,6 @@ static int sparse_stream(BhRpcArg *p)
 }
 #endif
 
-#if defined(__hexagon__) && defined(BH_HMX_PROBE)
-#include "hmx-v73.inc"
-#endif
 
 __attribute__((visibility("default")))
 int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
@@ -406,9 +415,9 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
 
 #if defined(__hexagon__) && defined(BH_HMX_PROBE)
     if (sc == 0x08000100U || sc == 0x09030100U) {
-        if (__atomic_exchange_n(&hmx_busy,1,__ATOMIC_ACQUIRE)) return BAD;
-        int rc = hmx_execute(p,sc==0x09030100U);
-        __atomic_store_n(&hmx_busy,0,__ATOMIC_RELEASE);
+        if (__atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE)) return BAD;
+        int rc = hmx_execute(p,sc==0x09030100U,NULL);
+        __atomic_store_n(&busy,0,__ATOMIC_RELEASE);
         return rc;
     }
 #endif
