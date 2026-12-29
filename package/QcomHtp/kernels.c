@@ -429,6 +429,72 @@ static int act_hvx(U o, U k, const H *x, H *y)
     }
     return 1;
 }
+
+static inline float hmax_vhf(V v)
+{
+    for (int r = 64; r >= 2; r >>= 1)
+        v = Q6_Vhf_vmax_VhfVhf(v, Q6_V_vror_VR(v, r));
+    H h;
+    cp(&h, &v, 2);
+    return (float)h;
+}
+
+static int sm_hvx(U k, const H *x, H *y)
+{
+    if (k < 64) return 0;
+    /* Reject NaN / +Inf to match scalar Softmax semantics. */
+    for (U i = 0; i < k; ++i) {
+        float f = (float)x[i];
+        if (f != f || f == INF) return UNSUP;
+    }
+
+    const V one = Q6_Vh_vsplat_R(0x3c00);
+    const V zero = Q6_V_vzero();
+    const U end = k - k % 64;
+    V vmax = Q6_Vh_vsplat_R(0xfbff); /* -65504.0 (min finite FP16) */
+    U i = 0;
+    for (; i < end; i += 64)
+        vmax = Q6_Vhf_vmax_VhfVhf(vmax, load128(x + i));
+    float mx = hmax_vhf(vmax);
+    for (; i < k; ++i) {
+        float f = (float)x[i];
+        if (f > mx) mx = f;
+    }
+    if (mx == -INF) {
+        for (i = 0; i < k; ++i) y[i] = (H)0;
+        return 1;
+    }
+
+    int bits;
+    cp(&bits, &mx, 4);
+    const V vmx = ACT_QF(Q6_V_vsplat_R(bits));
+    V sum_lo = zero, sum_hi = zero;
+    float tail_sum = 0.0f;
+    for (i = 0; i < end; i += 64) {
+        const HVX_VectorPair w = Q6_Wqf32_vmpy_VhfVhf(load128(x + i), one);
+        const V elo = fast_exp_vqf32(Q6_Vsf_equals_Vqf32(ACT_SUB(Q6_V_lo_W(w), vmx)));
+        const V ehi = fast_exp_vqf32(Q6_Vsf_equals_Vqf32(ACT_SUB(Q6_V_hi_W(w), vmx)));
+        sum_lo = ACT_ADD(sum_lo, elo);
+        sum_hi = ACT_ADD(sum_hi, ehi);
+    }
+    for (; i < k; ++i)
+        tail_sum += expf((float)x[i] - mx);
+    const float sum = reduce_fp32(Q6_Vsf_equals_Vqf32(sum_lo), Q6_Vsf_equals_Vqf32(sum_hi)) + tail_sum;
+    const float inv = sum > 0.0f ? (1.0f / sum) : 0.0f;
+    cp(&bits, &inv, 4);
+    const V vinv = ACT_QF(Q6_V_vsplat_R(bits));
+
+    for (i = 0; i < end; i += 64) {
+        const HVX_VectorPair w = Q6_Wqf32_vmpy_VhfVhf(load128(x + i), one);
+        const V elo = fast_exp_vqf32(Q6_Vsf_equals_Vqf32(ACT_SUB(Q6_V_lo_W(w), vmx)));
+        const V ehi = fast_exp_vqf32(Q6_Vsf_equals_Vqf32(ACT_SUB(Q6_V_hi_W(w), vmx)));
+        const V out = Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(ACT_MUL(ehi, vinv), ACT_MUL(elo, vinv)));
+        cp(y + i, &out, 128);
+    }
+    for (; i < k; ++i)
+        y[i] = (H)(expf((float)x[i] - mx) * inv);
+    return 1;
+}
 #undef ACT_MUL
 #undef ACT_SUB
 #undef ACT_ADD
@@ -448,6 +514,11 @@ static int row(Op d,const H *x,const H *w,H *y)
 #ifdef __HVX__
     if(act_hvx(o,k,x,y))
         return 0;
+    if(o==SM) {
+        int r=sm_hvx(k,x,y);
+        if(r==1) return 0;
+        if(r<0) return r;
+    }
 #endif
 
 #ifdef __HVX__
