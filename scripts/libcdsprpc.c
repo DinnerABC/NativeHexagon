@@ -94,6 +94,16 @@ static struct rpcmem_slot g_mem[MAX_RPCMEM_SLOTS];
 
 #define BALDUR_HEX_DIR "/usr/local/lib/hexagon/"
 
+static const char *
+hex_dir(void)
+{
+	const char *env = getenv("NATIVE_HEXAGON_DIR");
+	if (env && env[0] != '\0') return env;
+	env = getenv("BALDUR_HEX_DIR");
+	if (env && env[0] != '\0') return env;
+	return BALDUR_HEX_DIR;
+}
+
 struct baldur_host_image {
 	void    *data;
 	uint32_t len;
@@ -135,6 +145,21 @@ load_host_image(const char *path, uint32_t max_bytes, struct baldur_host_image *
 	return AEE_SUCCESS;
 }
 
+static int
+load_hex_image(const char *name, uint32_t max_bytes, struct baldur_host_image *im)
+{
+	const char *dir = hex_dir();
+	char path[1024];
+	const size_t dlen = strlen(dir);
+	const char *sep = (dlen > 0 && dir[dlen - 1] == '/') ? "" : "/";
+	const int n = snprintf(path, sizeof(path), "%s%s%s", dir, sep, name);
+	if (n <= 0 || (size_t)n >= sizeof(path)) {
+		memset(im, 0, sizeof(*im));
+		return AEE_EBADPARM;
+	}
+	return load_host_image(path, max_bytes, im);
+}
+
 static void
 free_shell_locked(void)
 {
@@ -152,13 +177,13 @@ static int
 upload_shell_locked(struct baldur_cdsp_attach_req *req)
 {
 	struct baldur_host_image im;
-	int rc = load_host_image(BALDUR_HEX_DIR "fastrpc_shell_unsigned_3", 2U << 20, &im);
+	int rc = load_hex_image("fastrpc_shell_unsigned_3", 2U << 20, &im);
 	if (rc == AEE_ENOSUCH) {
-		rc = load_host_image(BALDUR_HEX_DIR "fastrpc_shell_unsigned", 2U << 20, &im);
+		rc = load_hex_image("fastrpc_shell_unsigned", 2U << 20, &im);
 	}
 	if (rc == AEE_ENOSUCH) {
 		fprintf(stderr, "CDSP: no external shell in %s, trying zero-length INIT_CREATE_ATTR\n",
-		        BALDUR_HEX_DIR);
+		        hex_dir());
 		return AEE_SUCCESS;
 	}
 	if (rc != AEE_SUCCESS) return rc;
@@ -201,11 +226,14 @@ static int
 start_listener_locked(void)
 {
 	struct baldur_host_image skel, ggml;
-	int ra = load_host_image(BALDUR_HEX_DIR "libbaldur_htp_skel.so", 64U << 20, &skel);
-	int rb = load_host_image(BALDUR_HEX_DIR "libggml-htp-v81.so", 64U << 20, &ggml);
+	int ra = load_hex_image("libbaldur_htp_skel.so", 64U << 20, &skel);
+	int rb = load_hex_image("libggml-htp-v73.so", 64U << 20, &ggml);
+	if (rb == AEE_ENOSUCH) {
+		rb = load_hex_image("libggml-htp-v81.so", 64U << 20, &ggml);
+	}
 	if (ra != AEE_SUCCESS && rb != AEE_SUCCESS) {
-		fprintf(stderr, "CDSP: neither libbaldur_htp_skel.so nor libggml-htp-v81.so found in %s\n",
-		        BALDUR_HEX_DIR);
+		fprintf(stderr, "CDSP: neither libbaldur_htp_skel.so nor libggml-htp-v{73,81}.so found in %s\n",
+		        hex_dir());
 		return AEE_ENOSUCH;
 	}
 

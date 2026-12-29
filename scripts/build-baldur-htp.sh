@@ -1,18 +1,28 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build the v81 skel without linking a host C library into the DSP image.
+# Build the Hexagon HVX skel without linking a host C library into the DSP image.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 src="$here/../package/BaldurHTP"
-out=${1:-"$here/../out/htp-v81"}
+arch=${HEXAGON_ARCH:-v81}
+case "$arch" in
+    v68|v69|v73|v75|v79|v81) ;;
+    *) echo "HEXAGON_ARCH must be one of v68, v69, v73, v75, v79, v81" >&2; exit 1 ;;
+esac
+out=${1:-"$here/../out/htp-$arch"}
 workers=${BH_WORKERS:-8}
-cc=${HEXAGON_CLANG:-clang}
-ld=${HEXAGON_LD:-ld.lld}
-elf=${LLVM_READELF:-llvm-readelf}
+pick_tool() {
+    if [ -n "${1:-}" ]; then printf '%s\n' "$1"; return; fi
+    if [ -x "/opt/homebrew/opt/llvm/bin/$2" ]; then printf '%s\n' "/opt/homebrew/opt/llvm/bin/$2"; return; fi
+    printf '%s\n' "$2"
+}
+cc=$(pick_tool "${HEXAGON_CLANG:-}" clang)
+ld=$(pick_tool "${HEXAGON_LD:-}" ld.lld)
+elf=$(pick_tool "${LLVM_READELF:-}" llvm-readelf)
 case "$workers" in
     1) set -- ;;
     [2-8])
-        : "${QURT_INCLUDE:?point QURT_INCLUDE at the v81 directory containing qurt_thread.h}"
+        : "${QURT_INCLUDE:?point QURT_INCLUDE at the $arch directory containing qurt_thread.h}"
         test -r "$QURT_INCLUDE/qurt_thread.h"
         set -- -I "$QURT_INCLUDE" ;;
     *) echo "BH_WORKERS must be 1 through 8" >&2; exit 1 ;;
@@ -34,7 +44,7 @@ void free(void *);
 HEADER
 fi
 for unit in kernels skel_entry; do
-    "$cc" --target=hexagon -mv81 -mhvx -mhvx-length=128b -O3 -ffreestanding \
+    "$cc" --target=hexagon "-m$arch" -mhvx -mhvx-length=128b -O3 -ffreestanding \
         -fno-builtin -fPIC -fvisibility=hidden -Wall -fstack-usage "-DBH_WORKERS=$workers" \
         -I "$out/include" "$@" -c "$src/$unit.c" -o "$out/$unit.o"
 done
