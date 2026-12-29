@@ -303,7 +303,7 @@ struct HtpBackend {
         a.buf.pv = caps;
         a.buf.nLen = sizeof(caps);
         rc = invoke64(skelHandle, 0x02000100U, &a);
-        if (rc != 0 || caps[0] != 1U || caps[1] != 81U) {
+        if (rc != 0 || caps[0] != 1U || caps[1] < 68U) {
             fprintf(stderr, "baldur-aned: HTP get_caps failed rc=0x%x abi=%u arch=%u\n", rc, caps[0], caps[1]);
             close64(skelHandle);
             skelHandle = 0;
