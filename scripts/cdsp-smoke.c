@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * SM8850P Hexagon HTP v81 NPU userspace smoke verifier (cdsp-smoke).
+ * sheng SM8550 Hexagon HTP v73 NPU userspace smoke verifier (cdsp-smoke).
  * Tests IOKit BaldurCdsp status, Root PD INIT_ATTACH, DSPRPC_GET_DSP_INFO,
  * and 4 MiB coherent SMMU zero-copy DMA allocation + userspace mapping + read/write.
  */
@@ -15,6 +15,7 @@
 
 int main(void)
 {
+	setvbuf(stdout, NULL, _IONBF, 0);
 	io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault,
 	                                               IOServiceMatching(BALDUR_CDSP_SERVICE_NAME));
 	if (svc == IO_OBJECT_NULL) {
@@ -64,7 +65,7 @@ int main(void)
 	printf("cdsp-smoke: INFO kr=%x rv=%d count=%u arch=%x hvx128=%u vtcmPage=%u hmxDepth=%u\n",
 	       kr, info.dsp_retval, info.count, info.attrs[6], info.attrs[3], info.attrs[4], info.attrs[7]);
 	if (kr || infoSz != sizeof(info) || info.dsp_retval || info.count != BALDUR_CDSP_MAX_DSP_ATTRS ||
-	    !info.attrs[6] || info.attrs[6] != st.dsp_attrs[6]) {
+	    info.attrs[6] != 0x1008c73U || info.attrs[6] != st.dsp_attrs[6]) {
 		IOServiceClose(conn); return 8;
 	}
 
@@ -75,7 +76,7 @@ int main(void)
 	size_t doutSz = sizeof(dout);
 	kr = IOConnectCallStructMethod(conn, BALDUR_CDSP_SEL_ALLOC_DMA, &dreq, sizeof(dreq), &dout, &doutSz);
 	if (kr || doutSz != sizeof(dout) || !dout.handle || dout.size != dreq.size ||
-	    dout.dsp_addr != ((UINT64_C(1) << 56) | dout.iova)) {
+	    dout.dsp_addr != (((uint64_t)st.cb_reg << 32) | dout.iova)) {
 		fprintf(stderr, "cdsp-smoke: ALLOC_DMA 4MiB failed kr=0x%x\n", kr);
 		IOServiceClose(conn);
 		return 4;
