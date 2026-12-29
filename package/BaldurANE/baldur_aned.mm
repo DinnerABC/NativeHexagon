@@ -287,9 +287,15 @@ struct HtpBackend {
             if (gVerbose) fprintf(stderr, "baldur-aned: UNSIGNED_MODULE failed rc=0x%x\n", rc);
             return false;
         }
-        const char *uri =
+        static const char canonicalURI[] =
+            "file:///libqcom_htp_skel.so?qcom_htp_skel_handle_invoke&_modver=1.0&_dom=cdsp";
+        static const char legacyURI[] =
             "file:///libbaldur_htp_skel.so?baldur_htp_skel_handle_invoke&_modver=1.0&_dom=cdsp";
-        rc = open64(uri, &skelHandle);
+        rc = open64(canonicalURI, &skelHandle);
+        if (rc != 0 || skelHandle == 0) {
+            skelHandle = 0;
+            rc = open64(legacyURI, &skelHandle);
+        }
         if (rc != 0 || skelHandle == 0) {
             if (rpcDeinit) rpcDeinit();
             skelHandle = 0;
