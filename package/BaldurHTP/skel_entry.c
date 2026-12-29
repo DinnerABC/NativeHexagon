@@ -256,7 +256,7 @@ static int run_partitioned(const Job *job)
 #include "hmx-v73.inc"
 #endif
 
-static int exec_plan(const Op *plan, U cnt,
+static int exec_plan(int packed,const Op *plan, U cnt,
                      const B *x, U nx,
                      const B *w, U nw,
                      B *y, U ny)
@@ -286,13 +286,15 @@ static int exec_plan(const Op *plan, U cnt,
 
 #ifdef __hexagon__
 #if defined(BH_HMX_PROBE) && BH_WORKERS > 1
-    if(cnt==1 && jobs[0].d.op==MM && jobs[0].d.m==jobs[0].d.n &&
-       jobs[0].d.k==jobs[0].d.n && jobs[0].d.n>=128 && jobs[0].d.n<=512 &&
-       !(jobs[0].d.n%64)) {
-        int result=hmx_job(jobs);
+    const Op *op=&jobs[0].d;
+    if(cnt==1 && op->op==MM && op->m>=32 && op->n>=64 && op->k>=64 &&
+       op->m<=2048 && op->n<=2048 && op->k<=1024 &&
+       !(op->m%32 || op->n%64 || op->k%64)) {
+        int result=hmx_job(jobs,packed);
         if(result!=-1) return result;
     }
 #endif
+    if (packed) return BAD;
     if (qurt_hvx_lock(1) != 0) return 1;
 #endif
     int rc = 0;
@@ -392,6 +394,9 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
 #if BH_WORKERS > 1
         if (__atomic_exchange_n(&busy, 1U, __ATOMIC_ACQUIRE)) return BAD;
         int rc = stop_workers();
+#if defined(__hexagon__) && defined(BH_HMX_PROBE)
+        if(hmx_shutdown()) rc=BAD;
+#endif
 #if defined(__hexagon__) && defined(BH_HAP_POWER)
         HAP_power_destroy(&power_client);
 #endif
@@ -416,7 +421,7 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
 #if defined(__hexagon__) && defined(BH_HMX_PROBE)
     if (sc == 0x08000100U || sc == 0x09030100U) {
         if (__atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE)) return BAD;
-        int rc = hmx_execute(p,sc==0x09030100U,NULL);
+        int rc = hmx_execute(p,sc==0x09030100U,NULL,NULL,0);
         __atomic_store_n(&busy,0,__ATOMIC_RELEASE);
         return rc;
     }
@@ -437,6 +442,9 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
         *(U *)p[0].buf.pv |= BH_FEATURE_SPARSE;
 #if defined(__HVX__) && __HEXAGON_ARCH__ == 73
         *(U *)p[0].buf.pv |= BH_FEATURE_MM32_PANEL;
+#if defined(BH_HMX_PROBE) && BH_WORKERS > 1
+        *(U *)p[0].buf.pv |= 32U; // method 10: packed HMX weights
+#endif
 #endif
 #endif
         return 0;
@@ -456,13 +464,17 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
 #endif
 
     /* Method 3: exec_ops (3 in: Op[], X, W; 1 out: Y) */
-    if (sc == 0x03030100U) {
+    int packed=0;
+#if defined(__hexagon__) && defined(BH_HMX_PROBE) && BH_WORKERS > 1
+    packed=sc==0x0a030100U;
+#endif
+    if (sc == 0x03030100U || packed) {
         if (!p[0].buf.pv || !p[0].buf.nLen || (p[0].buf.nLen % sizeof(Op)) != 0U) return BAD;
         U cnt = (U)(p[0].buf.nLen / sizeof(Op));
 #if BH_WORKERS > 1
         if (__atomic_exchange_n(&busy, 1U, __ATOMIC_ACQUIRE)) return BAD;
 #endif
-        int rc = exec_plan((const Op *)p[0].buf.pv, cnt,
+        int rc = exec_plan(packed,(const Op *)p[0].buf.pv, cnt,
                          (const B *)p[1].buf.pv, (U)p[1].buf.nLen,
                          (const B *)p[2].buf.pv, (U)p[2].buf.nLen,
                          (B *)p[3].buf.pv, (U)p[3].buf.nLen);
