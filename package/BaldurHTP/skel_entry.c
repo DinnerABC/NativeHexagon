@@ -400,6 +400,18 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
     }
 #endif
 
+#if defined(__hexagon__) && defined(BH_HMX_PROBE)
+    /* Diagnostic build only. Never block on an occupied matrix unit. */
+    if (sc == 0x08000100U) {
+        extern int qurt_hmx_try_lock(void);
+        extern int qurt_hmx_unlock(void);
+        if (!p[0].buf.pv || p[0].buf.nLen != 2*sizeof(int)) return BAD;
+        int *rc = p[0].buf.pv;
+        rc[0] = qurt_hmx_try_lock();
+        rc[1] = rc[0] ? -1 : qurt_hmx_unlock();
+        return 0;
+    }
+#endif
     /* Method 2: get_caps (0 in, 1 out) */
     if (sc == 0x02000100U) {
         if (!p[0].buf.pv || p[0].buf.nLen != sizeof(BhCaps)) return BAD;

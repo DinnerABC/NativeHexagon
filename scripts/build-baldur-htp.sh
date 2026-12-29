@@ -43,6 +43,7 @@ void *malloc(size_t);
 void free(void *);
 HEADER
 fi
+if [ "${BH_HMX_PROBE:-0}" = 1 ]; then set -- "$@" -DBH_HMX_PROBE; fi
 for unit in kernels skel_entry; do
     "$cc" --target=hexagon "-m$arch" -mhvx -mhvx-length=128b -O3 -ffreestanding \
         -fno-builtin -fPIC -fvisibility=hidden -Wall -fstack-usage "-DBH_WORKERS=$workers" \
