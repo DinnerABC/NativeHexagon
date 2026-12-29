@@ -7,7 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include <dlfcn.h>
-#include "../package/BaldurHTP/bh.h"
+#include "../package/QcomHtp/bh.h"
 typedef struct { void *pv; size_t len; } Arg;
 static int (*invoke)(uint64_t,uint32_t,void*);
 static void *(*alloc_dma)(int,uint32_t,int);

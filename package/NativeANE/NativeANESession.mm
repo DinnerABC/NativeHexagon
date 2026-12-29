@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#import "BaldurANESession.h"
+#import "NativeANESession.h"
 #import <CoreML/CoreML.h>
-#import "BaldurVirtAne.h"
+#import "NativeVirtAne.h"
 #import <IOKit/IOKitLib.h>
 #import <IOSurface/IOSurface.h>
 #import <objc/message.h>

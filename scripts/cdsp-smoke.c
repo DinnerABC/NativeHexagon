@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../package/BaldurCdsp/BaldurCdspAbi.h"
+#include "../package/QcomCdsp/QcomCdspAbi.h"
 
 int main(void)
 {

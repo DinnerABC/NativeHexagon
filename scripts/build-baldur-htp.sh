@@ -3,7 +3,7 @@
 # Build the Hexagon HVX skel without linking a host C library into the DSP image.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-src="$here/../package/BaldurHTP"
+src="$here/../package/QcomHtp"
 arch=${HEXAGON_ARCH:-v81}
 case "$arch" in
     v68|v69|v73|v75|v79|v81) ;;

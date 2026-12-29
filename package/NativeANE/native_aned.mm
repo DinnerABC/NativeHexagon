@@ -32,11 +32,11 @@
 #include <unordered_map>
 #include <vector>
 
-#include "BaldurMilLowering.h"
-#include "BaldurMilParser.h"
-#include "BaldurVirtAne.h"
-#include "BaldurANESession.h"
-#include "../BaldurHTP/bh.h"
+#include "NativeMilLowering.h"
+#include "NativeMilParser.h"
+#include "NativeVirtAne.h"
+#include "NativeANESession.h"
+#include "../QcomHtp/bh.h"
 
 namespace {
 

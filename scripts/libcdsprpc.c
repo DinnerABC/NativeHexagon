@@ -23,7 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "../package/BaldurCdsp/BaldurCdspAbi.h"
+#include "../package/QcomCdsp/QcomCdspAbi.h"
 
 #define AEE_SUCCESS      0
 #define AEE_EFAILED      1
@@ -674,7 +674,7 @@ int remote_handle64_close(remote_handle64 h)
 }
 
 #ifdef BALDUR_HTP_SMOKE
-#include "../package/BaldurHTP/bh.h"
+#include "../package/QcomHtp/bh.h"
 int main(void)
 {
 	struct remote_rpc_control_unsigned_module cfg = { .domain = 3, .enable = 1 };

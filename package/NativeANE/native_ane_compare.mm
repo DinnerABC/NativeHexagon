@@ -2,7 +2,7 @@
 // Paired end-to-end CoreML prediction timings. Each backend receives the
 // same input, warm-up count, sample count and output validation per round.
 #import <CoreML/CoreML.h>
-#import "BaldurANESession.h"
+#import "NativeANESession.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
