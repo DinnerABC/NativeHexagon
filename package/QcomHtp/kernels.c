@@ -318,10 +318,56 @@ int shape(Op d,Shape *z)
     return 0;
 }
 
+static int elem_hvx(U o,U k,const H *x,const H *w,H *y)
+{
+    U i=0;
+
+    if(o!=RELU&&o!=ADD&&o!=MUL)
+        return 0;
+
+#ifdef __HVX__
+    const V zero=Q6_V_vzero();
+    if(o==RELU) {
+        for(;i+64<=k;i+=64) {
+            V out=Q6_Vhf_vmax_VhfVhf(load128(x+i),zero);
+            cp(y+i,&out,128);
+        }
+    } else if(o==ADD) {
+        const V one=Q6_Vh_vsplat_R(0x3c00);
+        for(;i+64<=k;i+=64) {
+            HVX_VectorPair pa=Q6_Wqf32_vmpy_VhfVhf(load128(x+i),one);
+            HVX_VectorPair pb=Q6_Wqf32_vmpy_VhfVhf(load128(w+i),one);
+            V lo=Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_lo_W(pa),Q6_V_lo_W(pb));
+            V hi=Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_hi_W(pa),Q6_V_hi_W(pb));
+            V out=Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(hi,lo));
+            cp(y+i,&out,128);
+        }
+    } else {
+        for(;i+64<=k;i+=64) {
+            V out=Q6_Vhf_equals_Wqf32(Q6_Wqf32_vmpy_VhfVhf(load128(x+i),load128(w+i)));
+            cp(y+i,&out,128);
+        }
+    }
+#endif
+
+    for(;i<k;i++) {
+        if(o==RELU)
+            y[i]=x[i]>(H)0?x[i]:(H)0;
+        else if(o==ADD)
+            y[i]=(H)(x[i]+w[i]);
+        else
+            y[i]=(H)(x[i]*w[i]);
+    }
+    return 1;
+}
+
 static int row(Op d,const H *x,const H *w,H *y)
 {
     U k=d.k,o=d.op;
     float mu=0,s=0,mx=-INF;
+
+    if(elem_hvx(o,k,x,w,y))
+        return 0;
 
     if(o==LN||o==RMS) {
         if(o==LN) {
