@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build arm64 macOS libcdsprpc.dylib and cdsp-smoke CLI for SM8850P Hexagon HTP v81 NPU.
+# Build the shared arm64 macOS FastRPC library and CDSP/HTP smoke tools.
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

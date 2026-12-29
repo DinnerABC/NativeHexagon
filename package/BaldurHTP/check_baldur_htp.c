@@ -1,11 +1,35 @@
 // SPDX-License-Identifier: BSD-2-Clause
-/* Host reference checks for the v81 packed and fused op layouts. */
+/* Host reference checks for the transport profiles and HTP op layouts. */
 #include "bh.h"
+#include "../BaldurCdsp/HexagonTarget.h"
 #include <assert.h>
 #include <stdio.h>
 
+static void check_targets(void)
+{
+    const struct nh_target *s = nh_target_for_id(0x01008c73U);
+    const struct nh_target *b = nh_target_for_id(0x8081U);
+    assert(s && s->control64 == 0 && s->elf_arch == 0x73);
+    assert(b && b->control64 == 8 && b->elf_arch == 0x81);
+    assert(nh_dma_address(s, 1, 0xfeed0000) == UINT64_C(0x00000001feed0000));
+    assert(nh_dma_address(b, 1, 0xfeed0000) == UINT64_C(0x01000000feed0000));
+    uint32_t caps[8] = {1, 73, 128, 1, 0, 0, 8192, 64};
+    assert(nh_caps_match(s, caps) && !nh_caps_match(b, caps));
+    assert(!nh_caps_match(nh_target_for_id(0xdeadbe73U), caps));
+    caps[3] = 4;
+    assert(nh_caps_match(s, caps));
+    caps[3] = 8;
+    assert(!nh_caps_match(s, caps));
+    caps[1] = 81;
+    assert(nh_caps_match(b, caps) && !nh_caps_match(s, caps));
+    caps[2] = 64;
+    assert(!nh_caps_match(b, caps));
+    puts("PASS SM8550/v73 and SM8850P/v81 transport and HTP profiles");
+}
+
 int main(void)
 {
+    check_targets();
     /* Check both tie directions and exponent carries against native FP16. */
     for (U i=0; i<0x7bff; ++i) {
         union { uint16_t bits; H f; } a={(uint16_t)i}, b={(uint16_t)(i+1)};

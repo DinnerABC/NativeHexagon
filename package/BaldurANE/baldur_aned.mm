@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
- * Lenovo Legion Tab Y700 Gen 5 (TB323FU / baldur, SM8850P / Kaanapali)
  * baldur-aned: Userspace Virtual ANE Daemon bridging AppleVirtIONeuralEngineDevice
  * (_ANEVirtualClient Selector 0x10 CFDictionary protocol) to BaldurMilParser +
- * BaldurMilLowering + BaldurAneCache/Arena + Hexagon HTP v81 (libcdsprpc.dylib).
+ * BaldurMilLowering + BaldurAneCache/Arena + Hexagon HTP (libcdsprpc.dylib).
  */
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
@@ -36,6 +35,7 @@
 #include "BaldurMilParser.h"
 #include "BaldurVirtAne.h"
 #include "BaldurANESession.h"
+#include "../BaldurCdsp/HexagonTarget.h"
 #include "../BaldurHTP/bh.h"
 
 namespace {
@@ -45,7 +45,7 @@ bool gVerbose = true;
 
 void onSignal(int) { gStop = 1; }
 
-/* ---- Optional libcdsprpc.dylib Hexagon HTP v81 Backend ---- */
+/* ---- Optional libcdsprpc.dylib Hexagon HTP backend ---- */
 
 struct RemoteBuf {
     void  *pv;
@@ -60,6 +60,9 @@ struct RemoteUnsignedCfg {
     int domain;
     int enable;
 };
+struct RemoteCapability {
+    uint32_t domain, attribute, value;
+};
 
 using FnSessCtrl = int (*)(uint32_t, void *, uint32_t);
 using FnOpen64   = int (*)(const char *, uint64_t *);
@@ -72,6 +75,7 @@ using FnRpcDeinit = void (*)(void);
 struct HtpBackend {
     void       *dl = nullptr;
     FnSessCtrl  sessCtrl = nullptr;
+    FnSessCtrl  handleCtrl = nullptr;
     FnOpen64    open64 = nullptr;
     FnClose64   close64 = nullptr;
     FnInvoke64  invoke64 = nullptr;
@@ -261,6 +265,7 @@ struct HtpBackend {
             return false;
         }
         sessCtrl  = reinterpret_cast<FnSessCtrl>(dlsym(dl, "remote_session_control"));
+        handleCtrl = reinterpret_cast<FnSessCtrl>(dlsym(dl, "remote_handle_control"));
         open64    = reinterpret_cast<FnOpen64>(dlsym(dl, "remote_handle64_open"));
         close64   = reinterpret_cast<FnClose64>(dlsym(dl, "remote_handle64_close"));
         invoke64  = reinterpret_cast<FnInvoke64>(dlsym(dl, "remote_handle64_invoke"));
@@ -268,8 +273,10 @@ struct HtpBackend {
         rpcFree   = reinterpret_cast<FnRpcFree>(dlsym(dl, "rpcmem_free"));
         importInput = reinterpret_cast<decltype(importInput)>(dlsym(dl, "baldur_rpcmem_import_input"));
         rpcDeinit = reinterpret_cast<FnRpcDeinit>(dlsym(dl, "rpcmem_deinit"));
-        if (!sessCtrl || !open64 || !close64 || !invoke64) {
+        if (!sessCtrl || !handleCtrl || !open64 || !close64 || !invoke64) {
             fprintf(stderr, "baldur-aned: missing libcdsprpc symbols\n");
+            dlclose(dl);
+            dl = nullptr;
             return false;
         }
         return true;
@@ -299,12 +306,16 @@ struct HtpBackend {
             }
             return false;
         }
+        RemoteCapability id = { 3, 6, 0 };
+        rc = handleCtrl(2U /* DSPRPC_GET_DSP_INFO */, &id, sizeof(id));
+        const auto *target = nh_target_for_id(id.value);
         RemoteArg a = {};
         a.buf.pv = caps;
         a.buf.nLen = sizeof(caps);
-        rc = invoke64(skelHandle, 0x02000100U, &a);
-        if (rc != 0 || caps[0] != 1U || caps[1] < 68U) {
-            fprintf(stderr, "baldur-aned: HTP get_caps failed rc=0x%x abi=%u arch=%u\n", rc, caps[0], caps[1]);
+        if (!rc) rc = invoke64(skelHandle, 0x02000100U, &a);
+        if (rc || !nh_caps_match(target, caps)) {
+            fprintf(stderr, "baldur-aned: incompatible HTP rc=0x%x dsp=0x%x abi=%u arch=%u hvx=%u workers=%u max_ops=%u\n",
+                    rc, id.value, caps[0], caps[1], caps[2], caps[3], caps[7]);
             close64(skelHandle);
             skelHandle = 0;
             if (rpcDeinit) rpcDeinit();

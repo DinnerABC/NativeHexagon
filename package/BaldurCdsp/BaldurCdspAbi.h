@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * Lenovo Legion Tab Y700 Gen 5 (TB323FU / baldur, SM8850P / Kaanapali)
- * Shared Kernel <-> Userspace ABI for BaldurCdsp (Hexagon HTP v81 NPU FastRPC).
+ * Shared Kernel <-> Userspace ABI for BaldurCdsp (Hexagon HTP FastRPC).
  *
  * Used by both BaldurCdspService.cpp (IOUserClient) and userspace libcdsprpc.dylib /
  * cdsp-smoke via IOKit IOConnectCallStructMethod + IOConnectMapMemory64.
@@ -92,7 +91,7 @@ struct baldur_cdsp_import_input_req {
 struct baldur_cdsp_alloc_dma_out {
 	uint32_t handle;      /* pass as memory type to IOConnectMapMemory64() */
 	uint32_t iova;        /* 32-bit SMMU IOVA */
-	uint64_t dsp_addr;    /* ((uint64_t)cb_reg << 32) | iova */
+	uint64_t dsp_addr;    /* kernel-encoded address, SID at bit 32 (sheng) or 56 (baldur) */
 	uint64_t size;        /* actual 4 KiB-aligned size */
 };
 

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * sheng SM8550 Hexagon HTP v73 NPU userspace smoke verifier (cdsp-smoke).
+ * Hexagon CDSP userspace smoke verifier (cdsp-smoke).
  * Tests IOKit BaldurCdsp status, Root PD INIT_ATTACH, DSPRPC_GET_DSP_INFO,
  * and 4 MiB coherent SMMU zero-copy DMA allocation + userspace mapping + read/write.
  */
@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "../package/BaldurCdsp/BaldurCdspAbi.h"
+#include "../package/BaldurCdsp/HexagonTarget.h"
 
 int main(void)
 {
@@ -64,8 +65,10 @@ int main(void)
 	kr = IOConnectCallStructMethod(conn, BALDUR_CDSP_SEL_GET_DSP_INFO, NULL, 0U, &info, &infoSz);
 	printf("cdsp-smoke: INFO kr=%x rv=%d count=%u arch=%x hvx128=%u vtcmPage=%u hmxDepth=%u\n",
 	       kr, info.dsp_retval, info.count, info.attrs[6], info.attrs[3], info.attrs[4], info.attrs[7]);
+	const struct nh_target *target = nh_target_for_id(info.attrs[6]);
 	if (kr || infoSz != sizeof(info) || info.dsp_retval || info.count != BALDUR_CDSP_MAX_DSP_ATTRS ||
-	    info.attrs[6] != 0x1008c73U || info.attrs[6] != st.dsp_attrs[6]) {
+	    !target || info.attrs[6] != st.dsp_attrs[6] || info.attrs[3] != target->hvx_contexts) {
+		fprintf(stderr, "cdsp-smoke: unsupported or inconsistent DSP info (status=0x%x)\n", st.dsp_attrs[6]);
 		IOServiceClose(conn); return 8;
 	}
 
@@ -76,7 +79,7 @@ int main(void)
 	size_t doutSz = sizeof(dout);
 	kr = IOConnectCallStructMethod(conn, BALDUR_CDSP_SEL_ALLOC_DMA, &dreq, sizeof(dreq), &dout, &doutSz);
 	if (kr || doutSz != sizeof(dout) || !dout.handle || dout.size != dreq.size ||
-	    dout.dsp_addr != (((uint64_t)st.cb_reg << 32) | dout.iova)) {
+	    dout.dsp_addr != nh_dma_address(target, st.cb_reg, dout.iova)) {
 		fprintf(stderr, "cdsp-smoke: ALLOC_DMA 4MiB failed kr=0x%x\n", kr);
 		IOServiceClose(conn);
 		return 4;

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * Xiaomi Pad 6S Pro (sheng, SM8550, v73)
+ * Xiaomi Pad 6S Pro (SM8550, v73) and Lenovo Y700 Gen 5 (SM8850P, v81)
  * Userspace Qualcomm FastRPC compatibility library (libcdsprpc.dylib) backed by
  * kernel IOKit BaldurCdsp / BaldurCdspUserClient zero-copy SMMU transport.
  *
@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "../package/BaldurCdsp/BaldurCdspAbi.h"
+#include "../package/BaldurCdsp/HexagonTarget.h"
 
 #define AEE_SUCCESS      0
 #define AEE_EFAILED      1
@@ -86,6 +87,7 @@ struct rpcmem_slot {
 
 static pthread_mutex_t    g_lock = PTHREAD_MUTEX_INITIALIZER;
 static io_connect_t       g_conn = IO_OBJECT_NULL;
+static const struct nh_target *g_target;
 static bool               g_attached = false;
 static bool               g_unsigned_pd = false;
 static bool               g_listener_ready = false;
@@ -223,18 +225,34 @@ upload_shell_locked(struct baldur_cdsp_attach_req *req)
 }
 
 static int
+load_htp_image(const char *name, struct baldur_host_image *im)
+{
+	int rc = load_hex_image(name, 64U << 20, im);
+	if (rc != AEE_SUCCESS) return rc;
+	/* ELF32 little-endian EM_HEXAGON, e_flags low byte at offset 36.
+	 * Also check legacy flat installs before passing bytes to the DSP. */
+	const uint8_t *elf = im->data;
+	if (im->len >= 52 && !memcmp(elf, "\177ELF\1\1", 6) &&
+	    elf[18] == 164 && elf[19] == 0 && elf[36] == g_target->elf_arch) return AEE_SUCCESS;
+	fprintf(stderr, "CDSP: %s is not a Hexagon v%u image\n", name, g_target->arch);
+	free(im->data);
+	memset(im, 0, sizeof(*im));
+	return AEE_EBADPARM;
+}
+
+static int
 start_listener_locked(void)
 {
 	struct baldur_host_image skel, ggml;
-	int ra = load_hex_image("libbaldur_htp_skel.so", 64U << 20, &skel);
-	int rb = load_hex_image("libggml-htp-v73.so", 64U << 20, &ggml);
-	if (rb == AEE_ENOSUCH) {
-		rb = load_hex_image("libggml-htp-v81.so", 64U << 20, &ggml);
-	}
+	char path[64];
+	snprintf(path, sizeof(path), "v%u/libbaldur_htp_skel.so", g_target->arch);
+	int ra = load_htp_image(path, &skel);
+	if (ra == AEE_ENOSUCH) ra = load_htp_image("libbaldur_htp_skel.so", &skel);
+	snprintf(path, sizeof(path), "libggml-htp-v%u.so", g_target->arch);
+	int rb = load_htp_image(path, &ggml);
 	if (ra != AEE_SUCCESS && rb != AEE_SUCCESS) {
-		fprintf(stderr, "CDSP: neither libbaldur_htp_skel.so nor libggml-htp-v{73,81}.so found in %s\n",
-		        hex_dir());
-		return AEE_ENOSUCH;
+		fprintf(stderr, "CDSP: no usable v%u skel or %s in %s\n", g_target->arch, path, hex_dir());
+		return ra == AEE_ENOSUCH ? rb : ra;
 	}
 
 	struct baldur_cdsp_listener_req lreq;
@@ -280,7 +298,30 @@ ensure_connected_locked(void)
 		g_conn = IO_OBJECT_NULL;
 		return AEE_EFAILED;
 	}
+	/* GET_STATUS is cached by the kernel and works before INIT_CREATE.
+	 * Opening the wrong shell first cannot be repaired by a later get_caps. */
+	struct baldur_cdsp_status_out st = {0};
+	size_t size = sizeof(st);
+	kr = IOConnectCallStructMethod(g_conn, BALDUR_CDSP_SEL_GET_STATUS, NULL, 0, &st, &size);
+	if (kr || size != sizeof(st) || st.abi_version != BALDUR_CDSP_ABI_VERSION ||
+	    !st.ready || !st.attrs_valid || !(g_target = nh_target_for_id(st.dsp_attrs[6]))) {
+		fprintf(stderr, "CDSP: unsupported or unavailable DSP id=0x%x kr=0x%x\n", st.dsp_attrs[6], kr);
+		IOServiceClose(g_conn);
+		g_conn = IO_OBJECT_NULL;
+		return AEE_EUNSUPPORTED;
+	}
 	return 0;
+}
+
+/* Profiles are immutable. Only the selection belongs to the connection. */
+static int
+connected_target(const struct nh_target **target)
+{
+	pthread_mutex_lock(&g_lock);
+	int rc = ensure_connected_locked();
+	*target = g_target;
+	pthread_mutex_unlock(&g_lock);
+	return rc;
 }
 
 static int
@@ -364,6 +405,7 @@ void rpcmem_deinit(void)
 		g_attached = false;
 	}
 	g_shell_handle = 0U;
+	g_target = NULL;
 	g_listener_ready = false;
 	g_unsigned_pd = false;
 	pthread_mutex_unlock(&g_lock);
@@ -527,6 +569,11 @@ int remote_handle_control(uint32_t req, void *data, uint32_t datalen)
 			pthread_mutex_unlock(&g_lock);
 			return rc;
 		}
+		if (cap->attribute_ID == 6U) {
+			cap->capability = g_target->dsp_id;
+			pthread_mutex_unlock(&g_lock);
+			return AEE_SUCCESS;
+		}
 		struct baldur_cdsp_dsp_info_out out;
 		memset(&out, 0, sizeof(out));
 		size_t outSz = sizeof(out);
@@ -597,12 +644,17 @@ int remote_handle64_invoke(remote_handle64 h, uint32_t scalars, remote_arg *pra)
 }
 
 static int
-open_module_uri(const char *name, remote_handle *ph)
+open_module_uri(const char *name, remote_handle *ph, bool wide)
 {
 	if (!name || !ph) return AEE_EBADPARM;
 	*ph = 0U;
-	// Domain selection is local to the client. Keep _modver on the wire.
-	const char *domain = strstr(name, "&_dom=");
+	const struct nh_target *target;
+	int rc = connected_target(&target);
+	if (rc) return rc;
+	const uint32_t control = wide ? target->control64 : 0U;
+	/* Kailua's legacy remotectl expects _modver but no domain suffix.
+	 * Keep the original multidomain URI intact on Kaanapali. */
+	const char *domain = target->control64 == 0 ? strstr(name, "&_dom=") : NULL;
 	char local[1024];
 	if (domain) {
 		size_t len = (size_t)(domain - name);
@@ -623,10 +675,8 @@ open_module_uri(const char *name, remote_handle *ph)
 	args[1].buf.pv = (void *)name;  args[1].buf.nLen = n;
 	args[2].buf.pv = out0;          args[2].buf.nLen = sizeof(out0);
 	args[3].buf.pv = dlerr;         args[3].buf.nLen = sizeof(dlerr);
-	const int rv = remote_handle_invoke(
-	    0U,
-	    0x00020200U,
-	    args);
+	uint32_t sc = REMOTE_SCALARS_MAKEX(0U, control ? 2U : 0U, 2U, 2U, 0U, 0U);
+	const int rv = remote_handle_invoke(control, sc, args);
 	dlerr[sizeof(dlerr) - 1U] = '\0';
 	if (rv != AEE_SUCCESS || out0[1] != 0U || out0[0] == 0U) {
 		fprintf(stderr, "CDSP: open rc=0x%x dlErr=0x%x hdl=0x%x uri=%s err=%s\n",
@@ -640,7 +690,7 @@ open_module_uri(const char *name, remote_handle *ph)
 
 int remote_handle_open(const char *name, remote_handle *ph)
 {
-	return open_module_uri(name, ph);
+	return open_module_uri(name, ph, false);
 }
 
 int remote_handle64_open(const char *name, remote_handle64 *ph)
@@ -648,12 +698,12 @@ int remote_handle64_open(const char *name, remote_handle64 *ph)
 	if (!ph) return AEE_EBADPARM;
 	*ph = 0ULL;
 	remote_handle h = 0U;
-	const int rv = open_module_uri(name, &h);
+	const int rv = open_module_uri(name, &h, true);
 	if (rv == AEE_SUCCESS) *ph = (remote_handle64)h;
 	return rv;
 }
 
-int remote_handle_close(remote_handle h)
+static int close_module(remote_handle h, uint32_t control)
 {
 	uint32_t in0[2] = { h, 128U };
 	uint32_t out0[1] = { 0U };
@@ -663,14 +713,22 @@ int remote_handle_close(remote_handle h)
 	args[0].buf.pv = in0;   args[0].buf.nLen = sizeof(in0);
 	args[1].buf.pv = out0;  args[1].buf.nLen = sizeof(out0);
 	args[2].buf.pv = dlerr; args[2].buf.nLen = sizeof(dlerr);
-	int rv = remote_handle_invoke(0U, REMOTE_SCALARS_MAKEX(0U, 1U, 1U, 2U, 0U, 0U), args);
+	uint32_t sc = REMOTE_SCALARS_MAKEX(0U, control ? 3U : 1U, 1U, 2U, 0U, 0U);
+	int rv = remote_handle_invoke(control, sc, args);
 	return rv ? rv : (int32_t)out0[0];
+}
+
+int remote_handle_close(remote_handle h)
+{
+	return close_module(h, 0U);
 }
 
 int remote_handle64_close(remote_handle64 h)
 {
 	if (h > UINT32_MAX) return AEE_EBADPARM;
-	return remote_handle_close((remote_handle)h);
+	const struct nh_target *target;
+	int rc = connected_target(&target);
+	return rc ? rc : close_module((remote_handle)h, target->control64);
 }
 
 #ifdef BALDUR_HTP_SMOKE
@@ -682,8 +740,11 @@ int main(void)
 	    "file:///libbaldur_htp_skel.so?baldur_htp_skel_handle_invoke&_modver=1.0&_dom=cdsp";
 	remote_handle64 h = 0ULL;
 	uint32_t caps[8] = { 0 };
+	const struct nh_target *target;
 
 	int rc = remote_session_control(DSPRPC_CONTROL_UNSIGNED_MODULE, &cfg, sizeof(cfg));
+	if (rc != 0) goto done;
+	rc = connected_target(&target);
 	if (rc != 0) goto done;
 
 	rc = remote_handle64_open(uri, &h);
@@ -695,7 +756,8 @@ int main(void)
 
 	printf("HTP get_caps: ABI=%u arch=%u HVX=%u workers=%u max_ops=%u\n",
 	       caps[0], caps[1], caps[2], caps[3], caps[7]);
-	if (caps[0] != 1U || caps[1] != 73U || caps[2] != 128U) {
+	if (!nh_caps_match(target, caps)) {
+		fprintf(stderr, "HTP: incompatible skel for DSP v%u\n", target->arch);
 		rc = AEE_EFAILED;
 		goto done;
 	}
@@ -721,7 +783,7 @@ int main(void)
 			goto done;
 		}
 	}
-	if (memcmp(hdr, rcpt, 3*sizeof(uint32_t)) || rcpt[3] != 73 || rcpt[4] != 1) {
+	if (memcmp(hdr, rcpt, 3*sizeof(uint32_t)) || rcpt[3] != target->arch || rcpt[4] != 1) {
 		rc = AEE_EFAILED;
 		goto done;
 	}

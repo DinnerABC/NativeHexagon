@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * Baldur HTP v81 freestanding FastRPC skel entry. Multi-worker builds
- * use the compute v81 QuRT headers and dynamically resolved QuRT APIs.
+ * Freestanding FastRPC skel entry. Multi-worker builds use the target's
+ * compute QuRT headers and dynamically resolved QuRT APIs.
  * Exposes `baldur_htp_skel_handle_invoke` over standard Qualcomm FastRPC ABI:
  *   - open  (sc=0x00020001): returns handle=1
  *   - close (sc=0x01000010): closes handle=1
@@ -12,6 +12,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "bh.h"
+
+#ifdef __hexagon__
+enum { skel_arch = __HEXAGON_ARCH__ };
+#else
+enum { skel_arch = 0 }; /* A host reference build is not a DSP image. */
+#endif
 
 #if defined(__hexagon__) && defined(BH_HAP_POWER)
 #include <HAP_power.h>
@@ -403,7 +409,7 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
     /* Method 2: get_caps (0 in, 1 out) */
     if (sc == 0x02000100U) {
         if (!p[0].buf.pv || p[0].buf.nLen != sizeof(BhCaps)) return BAD;
-        BhCaps caps = { 1U, __HEXAGON_ARCH__, 128U, workers, SLICE, 0U, 8192U, 64U };
+        BhCaps caps = { 1U, skel_arch, 128U, workers, SLICE, 0U, 8192U, 64U };
         __builtin_memcpy(p[0].buf.pv, &caps, sizeof(caps));
         return 0;
     }
@@ -468,7 +474,7 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
         rcpt[0] = hdr[0];
         rcpt[1] = hdr[1];
         rcpt[2] = hdr[2];
-        rcpt[3] = __HEXAGON_ARCH__;
+        rcpt[3] = skel_arch;
         rcpt[4] = 1U;
         return 0;
     }

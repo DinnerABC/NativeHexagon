@@ -4,15 +4,26 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 src="$here/../package/BaldurHTP"
-arch=${HEXAGON_ARCH:-v81}
+arch=${HEXAGON_ARCH:-v${BH_ARCH:-81}}
+if [ -n "${BH_ARCH:-}" ] && [ "$arch" != "v$BH_ARCH" ]; then
+    echo "Conflicting HEXAGON_ARCH=$arch and BH_ARCH=$BH_ARCH" >&2
+    exit 1
+fi
 case "$arch" in
-    v68|v69|v73|v75|v79|v81) ;;
+    v81) workers=${BH_WORKERS:-8} ;;
+    v68|v69|v73|v75|v79) workers=${BH_WORKERS:-1} ;;
     *) echo "HEXAGON_ARCH must be one of v68, v69, v73, v75, v79, v81" >&2; exit 1 ;;
 esac
 out=${1:-"$here/../out/htp-$arch"}
-workers=${BH_WORKERS:-8}
+case "$arch:$workers" in
+    v73:[5-8]) echo "SM8550 has four HVX contexts, use BH_WORKERS=1..4" >&2; exit 1 ;;
+esac
 pick_tool() {
     if [ -n "${1:-}" ]; then printf '%s\n' "$1"; return; fi
+    if [ "$2" = ld.lld ] && [ -x /opt/homebrew/opt/lld/bin/ld.lld ]; then
+        printf '%s\n' /opt/homebrew/opt/lld/bin/ld.lld
+        return
+    fi
     if [ -x "/opt/homebrew/opt/llvm/bin/$2" ]; then printf '%s\n' "/opt/homebrew/opt/llvm/bin/$2"; return; fi
     printf '%s\n' "$2"
 }
@@ -53,14 +64,17 @@ name=libbaldur_htp_skel.so
     -z separate-loadable-segments --hash-style=sysv -soname="$name" \
     "$out/skel_entry.o" "$out/kernels.o" -o "$out/$name"
 "$elf" -lW -d "$out/$name" > "$out/abi.txt"
-python3 - "$out/abi.txt" <<'PY'
+python3 - "$out/abi.txt" "$out/$name" "$arch" <<'PY'
 from pathlib import Path
 import sys
+header = Path(sys.argv[2]).read_bytes()[:52]
+if len(header) != 52 or header[18:20] != b'\xa4\0' or header[36] != int(sys.argv[3][1:], 16):
+    sys.exit("unexpected Hexagon ELF machine or architecture")
 s = Path(sys.argv[1]).read_text()
 segments = [r.split() for r in s.splitlines() if r.strip().startswith("LOAD ")]
 if ("5 program headers" not in s or len(segments) != 2 or "NEEDED" in s or
     any(int(a[1], 16) != int(a[2], 16) or int(a[-1], 16) != 4096 for a in segments)):
     sys.exit("unexpected QuRT ELF layout")
-print("QuRT ELF layout passed")
+print("QuRT ELF layout passed", sys.argv[3])
 PY
 shasum -a 256 "$out/$name"

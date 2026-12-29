@@ -12,12 +12,17 @@ NativeHexagon 从 [Y700 的 R175m 版本](https://github.com/PiPiGaui/UniXNU-bal
 
 ## 硬件支持
 
-| Hexagon 架构 | 当前验证范围 |
-| --- | --- |
-| v81 | Y700 第五代 SM8850P 已在 R175m 上验证默认 MLModel、HTP 执行和空闲释放 |
-| v68、v69、v73、v75、v79 | 分别指定编译目标后，单线程算子和入口通过交叉编译、链接与 ELF 布局检查，尚未实机验证 |
+两款平板共用一套 macOS 用户态程序。连接 CDSP 时，FastRPC 库根据[固件返回的设备标识](package/BaldurCdsp/HexagonTarget.h)选择协议和 DSP 模块。各设备仓库负责固件加载、CDSP 启动、SMMU 映射和 XNU 集成，需提供兼容的 [BaldurCdsp 接口](package/BaldurCdsp/BaldurCdspAbi.h)。
 
-当前构建脚本、DSP 能力报告和守护进程仍指定 v81。后续需要让三者按设备查询结果选择匹配的模块。各设备仓库负责固件加载、CDSP 启动、SMMU 映射和 XNU 集成，Y700 的实现见 [BaldurCdsp](https://github.com/PiPiGaui/UniXNU-baldur/tree/c6d5e64be9fa943d23234dba99f59416b5966436/package/BaldurCdsp)。
+| 设备 | Hexagon | CDSP 属性 6 | 64 位打开与关闭句柄 | DMA 的 SID 起始位 | HVX 上下文 |
+| --- | --- | --- | --- | --- | --- |
+| 小米平板 6S Pro · SM8550 | v73 | `0x1008c73` | 0 | 32 | 4 |
+| 联想 Y700 第五代 · SM8850P | v81 | `0x8081` | 8 | 56 | 8 |
+
+- [DinnerABC 在小米平板上的实测](https://github.com/PiPiGaui/NativeHexagon/pull/1)覆盖 4 MiB DMA、单线程 XOR、FP16 ADD + ReLU 和虚拟 ANE 小图。小图在 HTP 上执行，CPU 回退为 0。完整大模型尚未验证。
+- [Y700 的 R175m 实测](https://github.com/PiPiGaui/UniXNU-baldur/blob/c6d5e64be9fa943d23234dba99f59416b5966436/records/2026-12-27-r175m.md)覆盖默认 MLModel、HTP 执行和空闲释放。
+
+以上是两个适配来源各自的实机记录。合并版本仍需双机回归。v68、v69、v75、v79 仅提供交叉编译目标。未知 CDSP 标识不会套用其他设备的通信协议。
 
 ## 构建
 
@@ -28,10 +33,26 @@ sh scripts/build-baldur-ane-daemon.sh
 sh scripts/build-baldur-cdsp-userspace.sh
 ```
 
-使用支持 Hexagon 的 LLVM 构建单线程 v81 模块。工具不在 PATH 时，通过 `HEXAGON_CLANG`、`HEXAGON_LD` 和 `LLVM_READELF` 指定路径。
+使用支持 Hexagon 的 LLVM 分别构建两种架构的模块。脚本可查找 Apple Silicon 上的 Homebrew LLVM 和 LLD，也可以通过 `HEXAGON_CLANG`、`HEXAGON_LD` 和 `LLVM_READELF` 指定路径。
 
 ```sh
-BH_WORKERS=1 sh scripts/build-baldur-htp.sh
+HEXAGON_ARCH=v73 BH_WORKERS=1 sh scripts/build-baldur-htp.sh
+HEXAGON_ARCH=v81 BH_WORKERS=1 sh scripts/build-baldur-htp.sh
 ```
 
-产物写入 `out/`。多线程构建需要额外设置 `QURT_INCLUDE`，可通过 `BH_WORKERS` 指定线程数。SDK、专有固件和模型均由使用者在本地提供。
+产物分别写入 `out/htp-v73/` 和 `out/htp-v81/`。默认目标为 v81，默认八线程。v73 默认单线程，最多四线程。多线程构建需将 `QURT_INCLUDE` 指向对应架构下含 `qurt_thread.h` 的目录。SDK、专有固件和模型均由使用者在本地提供。
+
+## 在设备上验证
+
+将各自的 `libbaldur_htp_skel.so` 放到 `/usr/local/lib/hexagon/v73/` 和 `/usr/local/lib/hexagon/v81/`。如果对应文件不存在，加载器会检查旧目录 `/usr/local/lib/hexagon/` 下的同名文件。两种布局都会核对 ELF 架构。可选的 `libggml-htp-v73.so` 或 `libggml-htp-v81.so` 仅按设备对应的文件名加载。
+
+临时部署可设置 `NATIVE_HEXAGON_DIR` 指向模块根目录，并用 `NATIVE_HEXAGON_LIBCDSPRPC` 指定守护进程使用的动态库。外部 FastRPC shell 必须来自当前设备。
+
+在 CDSP 就绪且没有应用占用会话时，依次运行以下命令。
+
+```sh
+out/cdsp-userspace/cdsp-smoke
+out/cdsp-userspace/htp-smoke
+```
+
+确认 DMA 返回 `rw_ok=1`，HTP 报告正确的 `arch` 和 `HVX=128`，XOR 与 FP16 ADD + ReLU 都通过。macOS CI 验证用户态构建和主机算子，实机测试还需在设备上执行。

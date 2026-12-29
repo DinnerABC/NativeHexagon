@@ -1,0 +1,28 @@
+name: macOS host checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build FastRPC, smoke tools and ANE daemon
+        run: |
+          sh scripts/build-baldur-cdsp-userspace.sh
+          sh scripts/build-baldur-ane-daemon.sh
+      - name: Check both DSP profiles, HTP and MIL with ASan and UBSan
+        shell: bash
+        run: |
+          flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+          htp=package/BaldurHTP
+          ane=package/BaldurANE
+          clang "${flags[@]}" "$htp"/{kernels,skel_entry,check_baldur_htp}.c -o out/check-htp
+          out/check-htp
+          clang++ -std=c++20 "${flags[@]}" "$ane"/{BaldurMilLowering,test_baldur_mil_lowering}.cpp -o out/check-lowering
+          out/check-lowering
+          clang++ -std=c++20 "${flags[@]}" "$ane"/{BaldurMilLowering,BaldurMilParser,check_baldur_mil_parser}.cpp -o out/check-parser
+          out/check-parser
