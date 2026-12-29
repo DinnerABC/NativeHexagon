@@ -41,7 +41,7 @@ enum {
 };
 
 enum { BH_FEATURE_LUT4 = 1U, BH_FEATURE_FUSED_MM = 2U, BH_FEATURE_SPARSE = 4U,
-       BH_FEATURE_MM12 = 8U };
+       BH_FEATURE_MM12 = 8U, BH_FEATURE_MM32_PANEL = 16U };
 
 /* Lossless subset of binary16. Scale by eight in the exponent, including
  * subnormals. Require one free exponent bit and three zero fraction bits.

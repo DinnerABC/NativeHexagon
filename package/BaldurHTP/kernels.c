@@ -582,6 +582,26 @@ static void transpose64(const V *src,U ss,V *dst,U ds,V *tmp)
 }
 #endif
 
+#if defined(__HVX__) && __HEXAGON_ARCH__ == 73
+/* Sparse projection uses bit-reversed channels. Dense output needs
+ * natural order: move row bit 5 first and column bit 5 to the same slot. */
+static void transpose_panel(const V *src, U stride, V *dst, V *tmp)
+{
+    for (U bit=32, stage=0; bit; bit>>=1, ++stage) {
+        V *out = bit == 1 ? dst : tmp+64*(stage&1);
+        for (U block=0; block<64; block+=2*bit) {
+            for (U i=block; i<block+bit; ++i) {
+                HVX_VectorPair pair=Q6_W_vshuff_VVR(src[(i+bit)*stride],src[i*stride],-2);
+                out[i]=Q6_V_lo_W(pair);
+                out[i+bit]=Q6_V_hi_W(pair);
+            }
+        }
+        src=out;
+        stride=1;
+    }
+}
+#endif
+
 int bh_sparse_check(const BhSparse *s, U nw, U nx, U ny)
 {
     if (!s || nw<sizeof(*s) || !s->layers || s->layers>BH_LAYERS ||
@@ -786,6 +806,42 @@ int run(Job j,U id,U nt,B *v)
     const H *x=(const H*)j.x;
     const H *w=(const H*)j.w;
     H *y=(H*)j.y;
+
+#if defined(__HVX__) && __HEXAGON_ARCH__ == 73
+    /* Reuse each 64-column weights panel across the whole batch.
+     * Preserve the row-dot path for narrow, unaligned or ragged jobs.
+     * Both scratch banks are private to this QuRT worker. */
+    if (d.op == MM32 && d.m >= 64 && !(d.m % 4) && !(d.n % 64) &&
+        d.n >= nt*64 && !(d.k % 64) && d.k <= BANK/sizeof(V) &&
+        !(((uintptr_t)x | (uintptr_t)w | (uintptr_t)y | (uintptr_t)v) & 127U)) {
+        V *panel = (V *)v;
+        V *tmp = (V *)(v + BANK);
+        for (U c = 64*id; c < d.n; c += 64*nt) {
+            for (U k = 0; k < d.k; k += 64)
+                transpose_panel((const V *)(w + c*d.k + k), d.k/64, panel+k, tmp);
+            for (U i = 0; i < d.m; i += 4) {
+                V lo[4], hi[4];
+                for (U r = 0; r < 4; ++r) lo[r] = hi[r] = Q6_V_vzero();
+                for (U k = 0; k < d.k; ++k) {
+                    V weight = panel[k];
+#pragma clang loop unroll(full)
+                    for (U r = 0; r < 4; ++r) {
+                        unsigned short h;
+                        __builtin_memcpy(&h, x + (i+r)*d.k + k, sizeof(h));
+                        madd(Q6_Vh_vsplat_R(h), weight, &lo[r], &hi[r]);
+                    }
+                }
+                for (U r = 0; r < 4; ++r) {
+                    HVX_VectorPair pair = Q6_W_vshuff_VVR(hi[r],lo[r],-4);
+                    V *dst = (V *)((float *)j.y + (i+r)*d.n + c);
+                    dst[0] = Q6_V_lo_W(pair);
+                    dst[1] = Q6_V_hi_W(pair);
+                }
+            }
+        }
+        return 0;
+    }
+#endif
 
     if(d.op==MM12) {
         U row=z.dw;

@@ -414,6 +414,9 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
         *(U *)p[0].buf.pv = BH_FEATURE_LUT4 | BH_FEATURE_FUSED_MM | BH_FEATURE_MM12;
 #ifdef __hexagon__
         *(U *)p[0].buf.pv |= BH_FEATURE_SPARSE;
+#if defined(__HVX__) && __HEXAGON_ARCH__ == 73
+        *(U *)p[0].buf.pv |= BH_FEATURE_MM32_PANEL;
+#endif
 #endif
         return 0;
     }
