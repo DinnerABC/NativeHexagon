@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * Lenovo Legion Tab Y700 Gen 5 (TB323FU / baldur, SM8850P / Kaanapali)
+ * Xiaomi Pad 6S Pro (sheng, SM8550, v73)
  * Userspace Qualcomm FastRPC compatibility library (libcdsprpc.dylib) backed by
  * kernel IOKit BaldurCdsp / BaldurCdspUserClient zero-copy SMMU transport.
  *
@@ -94,6 +94,16 @@ static struct rpcmem_slot g_mem[MAX_RPCMEM_SLOTS];
 
 #define BALDUR_HEX_DIR "/usr/local/lib/hexagon/"
 
+static const char *
+hex_dir(void)
+{
+	const char *env = getenv("NATIVE_HEXAGON_DIR");
+	if (env && env[0] != '\0') return env;
+	env = getenv("BALDUR_HEX_DIR");
+	if (env && env[0] != '\0') return env;
+	return BALDUR_HEX_DIR;
+}
+
 struct baldur_host_image {
 	void    *data;
 	uint32_t len;
@@ -135,6 +145,21 @@ load_host_image(const char *path, uint32_t max_bytes, struct baldur_host_image *
 	return AEE_SUCCESS;
 }
 
+static int
+load_hex_image(const char *name, uint32_t max_bytes, struct baldur_host_image *im)
+{
+	const char *dir = hex_dir();
+	char path[1024];
+	const size_t dlen = strlen(dir);
+	const char *sep = (dlen > 0 && dir[dlen - 1] == '/') ? "" : "/";
+	const int n = snprintf(path, sizeof(path), "%s%s%s", dir, sep, name);
+	if (n <= 0 || (size_t)n >= sizeof(path)) {
+		memset(im, 0, sizeof(*im));
+		return AEE_EBADPARM;
+	}
+	return load_host_image(path, max_bytes, im);
+}
+
 static void
 free_shell_locked(void)
 {
@@ -152,13 +177,13 @@ static int
 upload_shell_locked(struct baldur_cdsp_attach_req *req)
 {
 	struct baldur_host_image im;
-	int rc = load_host_image(BALDUR_HEX_DIR "fastrpc_shell_unsigned_3", 2U << 20, &im);
+	int rc = load_hex_image("fastrpc_shell_unsigned_3", 2U << 20, &im);
 	if (rc == AEE_ENOSUCH) {
-		rc = load_host_image(BALDUR_HEX_DIR "fastrpc_shell_unsigned", 2U << 20, &im);
+		rc = load_hex_image("fastrpc_shell_unsigned", 2U << 20, &im);
 	}
 	if (rc == AEE_ENOSUCH) {
 		fprintf(stderr, "CDSP: no external shell in %s, trying zero-length INIT_CREATE_ATTR\n",
-		        BALDUR_HEX_DIR);
+		        hex_dir());
 		return AEE_SUCCESS;
 	}
 	if (rc != AEE_SUCCESS) return rc;
@@ -201,11 +226,14 @@ static int
 start_listener_locked(void)
 {
 	struct baldur_host_image skel, ggml;
-	int ra = load_host_image(BALDUR_HEX_DIR "libbaldur_htp_skel.so", 64U << 20, &skel);
-	int rb = load_host_image(BALDUR_HEX_DIR "libggml-htp-v81.so", 64U << 20, &ggml);
+	int ra = load_hex_image("libbaldur_htp_skel.so", 64U << 20, &skel);
+	int rb = load_hex_image("libggml-htp-v73.so", 64U << 20, &ggml);
+	if (rb == AEE_ENOSUCH) {
+		rb = load_hex_image("libggml-htp-v81.so", 64U << 20, &ggml);
+	}
 	if (ra != AEE_SUCCESS && rb != AEE_SUCCESS) {
-		fprintf(stderr, "CDSP: neither libbaldur_htp_skel.so nor libggml-htp-v81.so found in %s\n",
-		        BALDUR_HEX_DIR);
+		fprintf(stderr, "CDSP: neither libbaldur_htp_skel.so nor libggml-htp-v{73,81}.so found in %s\n",
+		        hex_dir());
 		return AEE_ENOSUCH;
 	}
 
@@ -569,10 +597,20 @@ int remote_handle64_invoke(remote_handle64 h, uint32_t scalars, remote_arg *pra)
 }
 
 static int
-open_module_uri(const char *name, remote_handle *ph, bool multidomain)
+open_module_uri(const char *name, remote_handle *ph)
 {
 	if (!name || !ph) return AEE_EBADPARM;
 	*ph = 0U;
+	// Domain selection is local to the client. Keep _modver on the wire.
+	const char *domain = strstr(name, "&_dom=");
+	char local[1024];
+	if (domain) {
+		size_t len = (size_t)(domain - name);
+		if (strcmp(domain, "&_dom=cdsp") || len >= sizeof(local)) return AEE_EBADPARM;
+		memcpy(local, name, len);
+		local[len] = 0;
+		name = local;
+	}
 	const size_t n = strlen(name) + 1U;
 	if (n > UINT32_MAX) return AEE_EBADPARM;
 
@@ -586,8 +624,8 @@ open_module_uri(const char *name, remote_handle *ph, bool multidomain)
 	args[2].buf.pv = out0;          args[2].buf.nLen = sizeof(out0);
 	args[3].buf.pv = dlerr;         args[3].buf.nLen = sizeof(dlerr);
 	const int rv = remote_handle_invoke(
-	    multidomain ? 8U : 0U,
-	    multidomain ? 0x02020200U : 0x00020200U,
+	    0U,
+	    0x00020200U,
 	    args);
 	dlerr[sizeof(dlerr) - 1U] = '\0';
 	if (rv != AEE_SUCCESS || out0[1] != 0U || out0[0] == 0U) {
@@ -602,7 +640,7 @@ open_module_uri(const char *name, remote_handle *ph, bool multidomain)
 
 int remote_handle_open(const char *name, remote_handle *ph)
 {
-	return open_module_uri(name, ph, false);
+	return open_module_uri(name, ph);
 }
 
 int remote_handle64_open(const char *name, remote_handle64 *ph)
@@ -610,7 +648,7 @@ int remote_handle64_open(const char *name, remote_handle64 *ph)
 	if (!ph) return AEE_EBADPARM;
 	*ph = 0ULL;
 	remote_handle h = 0U;
-	const int rv = open_module_uri(name, &h, true);
+	const int rv = open_module_uri(name, &h);
 	if (rv == AEE_SUCCESS) *ph = (remote_handle64)h;
 	return rv;
 }
@@ -632,19 +670,11 @@ int remote_handle_close(remote_handle h)
 int remote_handle64_close(remote_handle64 h)
 {
 	if (h > UINT32_MAX) return AEE_EBADPARM;
-	uint32_t in0[2] = { (uint32_t)h, 128U };
-	uint32_t out0 = 0U;
-	char dlerr[128];
-	memset(dlerr, 0, sizeof(dlerr));
-	remote_arg args[3];
-	args[0].buf.pv = in0;   args[0].buf.nLen = sizeof(in0);
-	args[1].buf.pv = &out0; args[1].buf.nLen = sizeof(out0);
-	args[2].buf.pv = dlerr; args[2].buf.nLen = sizeof(dlerr);
-	int rv = remote_handle_invoke(8U, 0x03010200U, args);
-	return rv ? rv : (int32_t)out0;
+	return remote_handle_close((remote_handle)h);
 }
 
 #ifdef BALDUR_HTP_SMOKE
+#include "../package/BaldurHTP/bh.h"
 int main(void)
 {
 	struct remote_rpc_control_unsigned_module cfg = { .domain = 3, .enable = 1 };
@@ -665,7 +695,7 @@ int main(void)
 
 	printf("HTP get_caps: ABI=%u arch=%u HVX=%u workers=%u max_ops=%u\n",
 	       caps[0], caps[1], caps[2], caps[3], caps[7]);
-	if (caps[0] != 1U || caps[1] != 81U || caps[2] != 128U) {
+	if (caps[0] != 1U || caps[1] != 73U || caps[2] != 128U) {
 		rc = AEE_EFAILED;
 		goto done;
 	}
@@ -691,11 +721,37 @@ int main(void)
 			goto done;
 		}
 	}
+	if (memcmp(hdr, rcpt, 3*sizeof(uint32_t)) || rcpt[3] != 73 || rcpt[4] != 1) {
+		rc = AEE_EFAILED;
+		goto done;
+	}
 	printf("HTP xor_smoke: PASS 64B (rcpt=%x/%u/%x arch=%u ok=%u)\n",
 	       rcpt[0], rcpt[1], rcpt[2], rcpt[3], rcpt[4]);
 
+	// Test the real exec_ops entry with a nonuniform vector and a CPU oracle.
+	Op ops[2] = { {.op=ADD,.m=1,.n=1,.k=128},
+	              {.op=RELU,.x=0x80000000U,.y=256,.m=1,.n=1,.k=128} };
+	H x[128], w[128], y[256];
+	memset(y, 0xff, sizeof(y));
+	for (int i=0;i<128;i++) { x[i]=(H)(i-63); w[i]=(H)(i%9-4); }
+	remote_arg plan[4] = { {.buf={ops,sizeof(ops)}}, {.buf={x,sizeof(x)}},
+	                       {.buf={w,sizeof(w)}}, {.buf={y,sizeof(y)}} };
+	rc=remote_handle64_invoke(h,0x03030100U,plan);
+	if (rc) { fprintf(stderr,"exec_ops rc=%x\n",rc); goto done; }
+	for (int i=0;i<128;i++) {
+		int v=(i-63)+(i%9-4);
+		if (y[i]!=v || y[128+i]!=(v>0?v:0)) {
+			fprintf(stderr,"exec_ops mismatch %d: %g %g expected %d\n",i,(double)y[i],(double)y[128+i],v);
+			rc=AEE_EFAILED;
+			goto done;
+		}
+	}
+	puts("HTP exec_ops FP16 ADD + ReLU: PASS 256/256");
 done:
-	if (h != 0ULL) (void)remote_handle64_close(h);
+	if (h != 0ULL) {
+		int close_rc = remote_handle64_close(h);
+		if (!rc) rc = close_rc;
+	}
 	rpcmem_deinit();
 	printf("HTP smoke rc=0x%x\n", (unsigned)rc);
 	return rc ? 1 : 0;

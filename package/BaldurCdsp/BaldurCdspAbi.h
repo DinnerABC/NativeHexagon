@@ -92,7 +92,7 @@ struct baldur_cdsp_import_input_req {
 struct baldur_cdsp_alloc_dma_out {
 	uint32_t handle;      /* pass as memory type to IOConnectMapMemory64() */
 	uint32_t iova;        /* 32-bit SMMU IOVA */
-	uint64_t dsp_addr;    /* ((uint64_t)cb_reg << 56) | iova */
+	uint64_t dsp_addr;    /* ((uint64_t)cb_reg << 32) | iova */
 	uint64_t size;        /* actual 4 KiB-aligned size */
 };
 
