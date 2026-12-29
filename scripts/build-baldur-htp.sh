@@ -59,7 +59,7 @@ for unit in kernels skel_entry; do
 done
 set -- "$out/skel_entry.o" "$out/kernels.o"
 if [ "${BH_HMX_PROBE:-0}" = 1 ]; then set -- "$@" "$out/hmx.o"; fi
-name=libbaldur_htp_skel.so
+name=${HTP_SKEL_NAME:-libbaldur_htp_skel.so}
 "$ld" -shared -z max-page-size=0x1000 --no-rosegment -z norelro \
     -z separate-loadable-segments --hash-style=sysv -soname="$name" \
     "$@" -o "$out/$name"
