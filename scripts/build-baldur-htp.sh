@@ -43,16 +43,26 @@ void *malloc(size_t);
 void free(void *);
 HEADER
 fi
-if [ "${BH_HMX_PROBE:-0}" = 1 ]; then set -- "$@" -DBH_HMX_PROBE; fi
+if [ "${BH_HMX_PROBE:-0}" = 1 ]; then
+    test "$arch" = v73
+    : "${BH_HMX_INC:?specify the SDK HAP include directory}"
+    : "${BH_HMX_MC:?specify Qualcomm llvm-mc}"
+    printf '%s\n' '#include <stddef.h>' 'void *malloc(size_t);' 'void free(void *);' > "$out/include/stdlib.h"
+    set -- "$@" -DBH_HMX_PROBE -I "$BH_HMX_INC" -I "$BH_HMX_INC/stddef"
+    "$BH_HMX_MC" -triple=hexagon -mcpu=hexagonv73 -mattr=+hmx -filetype=obj \
+        "$src/hmx-v73.s" -o "$out/hmx.o"
+fi
 for unit in kernels skel_entry; do
     "$cc" --target=hexagon "-m$arch" -mhvx -mhvx-length=128b -O3 -ffreestanding \
         -fno-builtin -fPIC -fvisibility=hidden -Wall -fstack-usage "-DBH_WORKERS=$workers" \
         -I "$out/include" "$@" -c "$src/$unit.c" -o "$out/$unit.o"
 done
+set -- "$out/skel_entry.o" "$out/kernels.o"
+if [ "${BH_HMX_PROBE:-0}" = 1 ]; then set -- "$@" "$out/hmx.o"; fi
 name=libbaldur_htp_skel.so
 "$ld" -shared -z max-page-size=0x1000 --no-rosegment -z norelro \
     -z separate-loadable-segments --hash-style=sysv -soname="$name" \
-    "$out/skel_entry.o" "$out/kernels.o" -o "$out/$name"
+    "$@" -o "$out/$name"
 "$elf" -lW -d "$out/$name" > "$out/abi.txt"
 python3 - "$out/abi.txt" <<'PY'
 from pathlib import Path

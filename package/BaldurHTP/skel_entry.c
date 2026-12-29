@@ -359,6 +359,10 @@ static int sparse_stream(BhRpcArg *p)
 }
 #endif
 
+#if defined(__hexagon__) && defined(BH_HMX_PROBE)
+#include "hmx-v73.inc"
+#endif
+
 __attribute__((visibility("default")))
 int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
 {
@@ -401,15 +405,11 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
 #endif
 
 #if defined(__hexagon__) && defined(BH_HMX_PROBE)
-    /* Diagnostic build only. Never block on an occupied matrix unit. */
-    if (sc == 0x08000100U) {
-        extern int qurt_hmx_try_lock(void);
-        extern int qurt_hmx_unlock(void);
-        if (!p[0].buf.pv || p[0].buf.nLen != 2*sizeof(int)) return BAD;
-        int *rc = p[0].buf.pv;
-        rc[0] = qurt_hmx_try_lock();
-        rc[1] = rc[0] ? -1 : qurt_hmx_unlock();
-        return 0;
+    if (sc == 0x08000100U || sc == 0x09030100U) {
+        if (__atomic_exchange_n(&hmx_busy,1,__ATOMIC_ACQUIRE)) return BAD;
+        int rc = hmx_execute(p,sc==0x09030100U);
+        __atomic_store_n(&hmx_busy,0,__ATOMIC_RELEASE);
+        return rc;
     }
 #endif
     /* Method 2: get_caps (0 in, 1 out) */
