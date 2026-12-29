@@ -625,10 +625,13 @@ baldur::Caps makeBaldurHtpCaps() {
     c.types[Exp]        = f16_f32;
     c.types[Relu]       = f16_f32;
     c.types[Relu6]      = f16_f32;
+    c.types[LeakyRelu]  = f16_f32;
     c.types[Clip]       = f16_f32;
     c.types[Sigmoid]    = f16_f32;
+    c.types[Tanh]       = f16_f32;
     c.types[Silu]       = f16_f32;
     c.types[Gelu]       = f16_f32;
+    c.types[Rsqrt]      = f16_f32;
     c.types[Softmax]    = f16_f32;
     c.types[Reshape]    = all_num;
     c.types[Transpose]  = all_num;
@@ -1690,6 +1693,36 @@ bool executeProcedure(const Procedure &model,
         } else if (st.code == baldur::Sigmoid && !st.x.empty()) {
             const auto &xv = ensureFloatConst(st.x[0]);
             for (size_t i = 0; i < yn && i < xv.size(); ++i) vals[yid][i] = 1.0f / (1.0f + expf(-xv[i]));
+        } else if (st.code == baldur::Tanh && !st.x.empty()) {
+            const auto &xv = ensureFloatConst(st.x[0]);
+            for (size_t i = 0; i < yn && i < xv.size(); ++i) vals[yid][i] = tanhf(xv[i]);
+        } else if (st.code == baldur::Relu6 && !st.x.empty()) {
+            const auto &xv = ensureFloatConst(st.x[0]);
+            for (size_t i = 0; i < yn && i < xv.size(); ++i) {
+                const float v = xv[i];
+                vals[yid][i] = v < 0.0f ? 0.0f : (v > 6.0f ? 6.0f : v);
+            }
+        } else if (st.code == baldur::LeakyRelu && !st.x.empty()) {
+            const auto &xv = ensureFloatConst(st.x[0]);
+            const float alpha = st.f.empty() ? 0.01f : st.f[0];
+            for (size_t i = 0; i < yn && i < xv.size(); ++i) {
+                const float v = xv[i];
+                vals[yid][i] = v >= 0.0f ? v : (alpha * v);
+            }
+        } else if (st.code == baldur::Clip && !st.x.empty()) {
+            const auto &xv = ensureFloatConst(st.x[0]);
+            const float lo = st.f.size() > 0 ? st.f[0] : -INFINITY;
+            const float hi = st.f.size() > 1 ? st.f[1] : INFINITY;
+            for (size_t i = 0; i < yn && i < xv.size(); ++i) {
+                const float v = xv[i];
+                vals[yid][i] = v < lo ? lo : (v > hi ? hi : v);
+            }
+        } else if (st.code == baldur::Rsqrt && !st.x.empty()) {
+            const auto &xv = ensureFloatConst(st.x[0]);
+            for (size_t i = 0; i < yn && i < xv.size(); ++i) {
+                const float v = xv[i];
+                vals[yid][i] = 1.0f / sqrtf(v > 1e-12f ? v : 1e-12f);
+            }
         } else if (st.code == baldur::Exp && !st.x.empty()) {
             const auto &xv = ensureFloatConst(st.x[0]);
             for (size_t i = 0; i < yn && i < xv.size(); ++i) vals[yid][i] = expf(xv[i]);
@@ -2722,6 +2755,7 @@ kern_return_t dispatchSlot(uint64_t clientID,
                         }
                     }
                     uint32_t okNodes = 0U, badNodes = 0U;
+                    std::unordered_map<std::string, uint32_t> badHist;
                     for (size_t i = 0; i < mil.nodes.size(); ++i) {
                         if (hasExplicitMilIds && mil.nodes[i].milId < 0) continue;
                         const int64_t keyId = hasExplicitMilIds ? mil.nodes[i].milId : static_cast<int64_t>(i);
@@ -2741,18 +2775,21 @@ kern_return_t dispatchSlot(uint64_t clientID,
                         }
                         if (it != badByNode.end()) {
                             badNodes++;
+                            badHist[mil.nodes[i].op + ":" + it->second]++;
                             valDict[idxKey] = @{
                                 @"support": @NO,
                                 @"errorMsg": [NSString stringWithUTF8String:it->second.c_str()] ?: @"unsupported",
                             };
                         } else if (!mil.nodes[i].unsupported.empty()) {
                             badNodes++;
+                            badHist[mil.nodes[i].op + ":" + mil.nodes[i].unsupported]++;
                             valDict[idxKey] = @{
                                 @"support": @NO,
                                 @"errorMsg": [NSString stringWithUTF8String:mil.nodes[i].unsupported.c_str()] ?: @"unsupported",
                             };
                         } else if (isIntControlOp) {
                             badNodes++;
+                            badHist[mil.nodes[i].op + ":int/bool"]++;
                             valDict[idxKey] = @{
                                 @"support": @NO,
                                 @"errorMsg": @"integer/bool index op on CPU",
@@ -2772,8 +2809,20 @@ kern_return_t dispatchSlot(uint64_t clientID,
                         };
                     }
                     valDict[@"supportOptimizedIOBuffer"] = @YES;
-                    fprintf(stderr, "baldur-aned: VALIDATE(0x11) DONE! nodes=%zu ok=%u bad=%u lowered=%d\n",
-                            mil.nodes.size(), okNodes, badNodes, lowered ? 1 : 0);
+                    fprintf(stderr, "baldur-aned: VALIDATE(0x11) DONE! nodes=%zu ok=%u bad=%u lowered=%d%s%s\n",
+                            mil.nodes.size(), okNodes, badNodes, lowered ? 1 : 0,
+                            graphErr.empty() ? "" : " graphErr=",
+                            graphErr.empty() ? "" : graphErr.c_str());
+                    if (!badHist.empty()) {
+                        std::vector<std::pair<std::string, uint32_t>> items(badHist.begin(), badHist.end());
+                        std::sort(items.begin(), items.end(),
+                                  [](const auto &a, const auto &b) { return a.second > b.second; });
+                        const size_t lim = items.size() < 12 ? items.size() : 12;
+                        for (size_t k = 0; k < lim; ++k) {
+                            fprintf(stderr, "baldur-aned:   bad[%zu] %u x %s\n",
+                                    k, items[k].second, items[k].first.c_str());
+                        }
+                    }
                     fflush(stderr);
                 }
             }
