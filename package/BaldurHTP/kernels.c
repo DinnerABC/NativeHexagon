@@ -822,13 +822,16 @@ int run(Job j,U id,U nt,B *v)
             for (U i = 0; i < d.m; i += 4) {
                 V lo[4], hi[4];
                 for (U r = 0; r < 4; ++r) lo[r] = hi[r] = Q6_V_vzero();
-                for (U k = 0; k < d.k; ++k) {
-                    V weight = panel[k];
+                /* One aligned scalar fetch per adjacent pair of half inputs.
+                 * Preserve accumulation order, including the qf32 conversions. */
+                for (U k = 0; k < d.k; k += 2) {
+                    V w0=panel[k], w1=panel[k+1];
 #pragma clang loop unroll(full)
                     for (U r = 0; r < 4; ++r) {
-                        unsigned short h;
-                        __builtin_memcpy(&h, x + (i+r)*d.k + k, sizeof(h));
-                        madd(Q6_Vh_vsplat_R(h), weight, &lo[r], &hi[r]);
+                        uint32_t pair;
+                        __builtin_memcpy(&pair, x + (i+r)*d.k + k, sizeof(pair));
+                        madd(Q6_Vh_vsplat_R(pair & 0xffffU), w0, &lo[r], &hi[r]);
+                        madd(Q6_Vh_vsplat_R(pair >> 16), w1, &lo[r], &hi[r]);
                     }
                 }
                 for (U r = 0; r < 4; ++r) {
