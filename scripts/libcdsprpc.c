@@ -226,13 +226,16 @@ static int
 start_listener_locked(void)
 {
 	struct baldur_host_image skel, ggml;
-	int ra = load_hex_image("libbaldur_htp_skel.so", 64U << 20, &skel);
+	int ra = load_hex_image("libqcom_htp_skel.so", 64U << 20, &skel);
+	if (ra == AEE_ENOSUCH) {
+		ra = load_hex_image("libbaldur_htp_skel.so", 64U << 20, &skel);
+	}
 	int rb = load_hex_image("libggml-htp-v73.so", 64U << 20, &ggml);
 	if (rb == AEE_ENOSUCH) {
 		rb = load_hex_image("libggml-htp-v81.so", 64U << 20, &ggml);
 	}
 	if (ra != AEE_SUCCESS && rb != AEE_SUCCESS) {
-		fprintf(stderr, "CDSP: neither libbaldur_htp_skel.so nor libggml-htp-v{73,81}.so found in %s\n",
+		fprintf(stderr, "CDSP: none of libqcom_htp_skel.so, libbaldur_htp_skel.so or libggml-htp-v{73,81}.so found in %s\n",
 		        hex_dir());
 		return AEE_ENOSUCH;
 	}
