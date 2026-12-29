@@ -361,6 +361,82 @@ static int elem_hvx(U o,U k,const H *x,const H *w,H *y)
     return 1;
 }
 
+#ifdef __HVX__
+#define ACT_SF(c) Q6_V_vsplat_R(((union { float f; int i; }){ .f = (c) }).i)
+#define ACT_QF(v) Q6_Vqf32_vadd_VsfVsf((v), Q6_V_vzero())
+#define ACT_C(c)  ACT_QF(ACT_SF(c))
+#define ACT_ADD(a, b) Q6_Vqf32_vadd_Vqf32Vqf32((a), (b))
+#define ACT_SUB(a, b) Q6_Vqf32_vsub_Vqf32Vqf32((a), (b))
+#define ACT_MUL(a, b) Q6_Vqf32_vmpy_Vqf32Vqf32((a), (b))
+
+static inline V fast_exp_vqf32(V x)
+{
+    x = Q6_Vsf_vmax_VsfVsf(x, ACT_SF(-12.0f));
+    x = Q6_Vsf_vmin_VsfVsf(x, ACT_SF( 12.0f));
+    const V t = ACT_MUL(ACT_QF(x), ACT_C(1.4426950409f));
+    const V ni = Q6_Vw_equals_Vsf(Q6_Vsf_equals_Vqf32(t));
+    const V n = ACT_QF(Q6_Vsf_equals_Vw(ni));
+    const V f = ACT_SUB(t, n);
+    V p = ACT_C(0.0559217f);
+    p = ACT_ADD(ACT_C(0.2426400f), ACT_MUL(f, p));
+    p = ACT_ADD(ACT_C(0.6931367f), ACT_MUL(f, p));
+    p = ACT_ADD(ACT_C(0.9999245f), ACT_MUL(f, p));
+    const V scale = Q6_Vw_vasl_VwR(Q6_Vw_vadd_VwVw(ni, Q6_V_vsplat_R(127)), 23);
+    return ACT_MUL(p, ACT_QF(scale));
+}
+
+static inline V fast_rcp_vsf(V x)
+{
+    const V a = ACT_QF(x);
+    const V two = ACT_C(2.0f);
+    V r = ACT_QF(Q6_Vw_vsub_VwVw(Q6_V_vsplat_R(0x7ef311c2), x));
+    r = ACT_MUL(r, ACT_SUB(two, ACT_MUL(a, r)));
+    r = ACT_MUL(r, ACT_SUB(two, ACT_MUL(a, r)));
+    return r;
+}
+
+static inline V act_vqf32(U o, V x)
+{
+    V z = x;
+    if (o == GELU) {
+        const V x2 = ACT_MUL(x, x);
+        const V t = ACT_ADD(ACT_C(1.0f), ACT_MUL(ACT_C(0.044715f), x2));
+        z = ACT_MUL(ACT_C(1.5957691216f), ACT_MUL(x, t));
+    }
+    const V e = fast_exp_vqf32(Q6_Vsf_equals_Vqf32(ACT_MUL(ACT_C(-0.5f), z)));
+    const V d = ACT_ADD(ACT_C(1.0f), ACT_MUL(e, e));
+    const V s = fast_rcp_vsf(Q6_Vsf_equals_Vqf32(d));
+    return ACT_MUL(x, s);
+}
+
+static int act_hvx(U o, U k, const H *x, H *y)
+{
+    if (o != SILU && o != GELU) return 0;
+    const V one = Q6_Vh_vsplat_R(0x3c00);
+    const U end = k - k % 64;
+    U i = 0;
+    for (; i < end; i += 64) {
+        const HVX_VectorPair w = Q6_Wqf32_vmpy_VhfVhf(load128(x + i), one);
+        const V lo = act_vqf32(o, Q6_V_lo_W(w));
+        const V hi = act_vqf32(o, Q6_V_hi_W(w));
+        const V out = Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(hi, lo));
+        cp(y + i, &out, 128);
+    }
+    for (; i < k; ++i) {
+        const float a = (float)x[i];
+        const float z = o == SILU ? a : 1.5957691216f * a * (1.0f + 0.044715f * a * a);
+        y[i] = (H)(a / (1.0f + expf(-z)));
+    }
+    return 1;
+}
+#undef ACT_MUL
+#undef ACT_SUB
+#undef ACT_ADD
+#undef ACT_C
+#undef ACT_QF
+#undef ACT_SF
+#endif
+
 static int row(Op d,const H *x,const H *w,H *y)
 {
     U k=d.k,o=d.op;
@@ -368,6 +444,11 @@ static int row(Op d,const H *x,const H *w,H *y)
 
     if(elem_hvx(o,k,x,w,y))
         return 0;
+
+#ifdef __HVX__
+    if(act_hvx(o,k,x,y))
+        return 0;
+#endif
 
 #ifdef __HVX__
     if((o==LN||o==RMS)&&k>=64) {
