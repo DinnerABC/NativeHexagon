@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -26,7 +27,7 @@ _Static_assert(sizeof(struct qcom_htp_op) == 56U, "QcomHtp Op ABI");
 struct baldur_cdsp_karg {
 	void    *ptr;
 	uint32_t len;
-	int      is_dma;
+	bool     is_dma;
 	uint32_t dma_iova;
 	uint32_t dma_span;
 };
@@ -112,57 +113,51 @@ static int qcom_htp_opcode_supported(uint32_t opcode)
 	}
 }
 
-static int qcom_htp_prepare(void *opaque, const void *plan_buf,
-                            size_t plan_len, void **model_out)
+static int qcom_htp_lower_plan(const void *plan_buf, size_t plan_len,
+                               uint32_t target_arch,
+                               struct qcom_htp_op *ops_out, uint32_t max_ops,
+                               uint32_t *op_count_out, uint32_t *ops_bytes_out)
 {
-	const struct qcom_htp_ctx *ctx = opaque;
 	const unsigned char *base = plan_buf;
 	struct native_ane_plan_header_v1 hdr;
 	const char *err = NULL;
-	struct qcom_htp_model *model;
 	uint32_t outputs[QCOM_HTP_MAX_OPS];
 	uint32_t out_offsets[QCOM_HTP_MAX_OPS];
 	uint64_t cur_offset = 0ULL;
-	size_t ops_bytes;
 	uint32_t i;
 	int rc;
 
-	if (!model_out) return -QCOM_HTP_EINVAL;
-	*model_out = NULL;
-	if (!ctx || !plan_buf) return -QCOM_HTP_EINVAL;
+	if (!plan_buf || !ops_out || !op_count_out || !ops_bytes_out)
+		return -QCOM_HTP_EINVAL;
+	if (max_ops == 0U || max_ops > QCOM_HTP_MAX_OPS)
+		return -QCOM_HTP_EINVAL;
 
 	rc = native_ane_plan_validate(plan_buf, plan_len, &err);
 	if (rc) return rc;
 	if (plan_len < sizeof(hdr)) return -QCOM_HTP_EINVAL;
 
 	memcpy(&hdr, base, sizeof(hdr));
-	if (hdr.op_count == 0U || hdr.op_count > QCOM_HTP_MAX_OPS)
+	if (hdr.op_count == 0U || hdr.op_count > max_ops)
 		return -QCOM_HTP_EINVAL;
-	if (hdr.target_id != ctx->t.target_arch)
+	if (hdr.target_id != target_arch)
 		return -QCOM_HTP_ENOTSUP;
 
-	ops_bytes = (size_t)hdr.op_count * sizeof(struct qcom_htp_op);
-	model = calloc(1U, sizeof(*model) + ops_bytes);
-	if (!model) return -QCOM_HTP_ENOMEM;
-	model->ops_bytes = (uint32_t)ops_bytes;
-	model->op_count = hdr.op_count;
+	memset(ops_out, 0, (size_t)hdr.op_count * sizeof(struct qcom_htp_op));
 
 	for (i = 0U; i < hdr.op_count; ++i) {
 		struct native_ane_op_v1 src;
 		struct native_ane_tensor_v1 out;
-		struct qcom_htp_op *dst = &model->ops[i];
+		struct qcom_htp_op *dst = &ops_out[i];
 		uint32_t j;
 
 		memcpy(&src, base + hdr.ops_offset + (size_t)i * sizeof(src), sizeof(src));
-		if (!qcom_htp_opcode_supported(src.opcode)) { rc = -QCOM_HTP_ENOTSUP; goto fail; }
-		if (src.output >= hdr.tensor_count) { rc = -QCOM_HTP_EINVAL; goto fail; }
+		if (!qcom_htp_opcode_supported(src.opcode)) return -QCOM_HTP_ENOTSUP;
+		if (src.output >= hdr.tensor_count) return -QCOM_HTP_EINVAL;
 
 		memcpy(&out, base + hdr.tensors_offset + (size_t)src.output * sizeof(out), sizeof(out));
-		if (out.byte_size == 0U || out.dims[0] == 0U) { rc = -QCOM_HTP_EINVAL; goto fail; }
-		if (cur_offset >= QCOM_HTP_OUTPUT_REF || out.byte_size > QCOM_HTP_OUTPUT_REF - cur_offset) {
-			rc = -QCOM_HTP_EOVERFLOW;
-			goto fail;
-		}
+		if (out.byte_size == 0U || out.dims[0] == 0U) return -QCOM_HTP_EINVAL;
+		if (cur_offset >= QCOM_HTP_OUTPUT_REF || out.byte_size > QCOM_HTP_OUTPUT_REF - cur_offset)
+			return -QCOM_HTP_EOVERFLOW;
 
 		dst->op = src.opcode;
 		dst->m = 1U;
@@ -185,12 +180,36 @@ static int qcom_htp_prepare(void *opaque, const void *plan_buf,
 		cur_offset += out.byte_size;
 	}
 
+	*op_count_out = hdr.op_count;
+	*ops_bytes_out = hdr.op_count * (uint32_t)sizeof(struct qcom_htp_op);
+	return 0;
+}
+
+static int qcom_htp_prepare(void *opaque, const void *plan_buf,
+                            size_t plan_len, void **model_out)
+{
+	const struct qcom_htp_ctx *ctx = opaque;
+	struct qcom_htp_op lowered[QCOM_HTP_MAX_OPS];
+	uint32_t op_count = 0U, ops_bytes = 0U;
+	struct qcom_htp_model *model;
+	int rc;
+
+	if (!model_out) return -QCOM_HTP_EINVAL;
+	*model_out = NULL;
+	if (!ctx || !plan_buf) return -QCOM_HTP_EINVAL;
+
+	rc = qcom_htp_lower_plan(plan_buf, plan_len, ctx->t.target_arch,
+	                         lowered, QCOM_HTP_MAX_OPS, &op_count, &ops_bytes);
+	if (rc) return rc;
+
+	model = malloc(sizeof(*model) + ops_bytes);
+	if (!model) return -QCOM_HTP_ENOMEM;
+	model->ops_bytes = ops_bytes;
+	model->op_count = op_count;
+	memcpy(model->ops, lowered, ops_bytes);
+
 	*model_out = model;
 	return 0;
-
-fail:
-	free(model);
-	return rc;
 }
 
 static void qcom_htp_release_model(void *opaque, void *model)
