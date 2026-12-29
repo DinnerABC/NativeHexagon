@@ -246,7 +246,16 @@ struct HtpBackend {
 
     bool loadLibrary() {
         if (dl) return true;
-        dl = dlopen("/usr/local/lib/libcdsprpc.dylib", RTLD_NOW | RTLD_LOCAL);
+        const char *envPath = getenv("NATIVE_HEXAGON_LIBCDSPRPC");
+        if (envPath && envPath[0] != '\0') {
+            dl = dlopen(envPath, RTLD_NOW | RTLD_LOCAL);
+        }
+        if (!dl) {
+            dl = dlopen("@executable_path/libcdsprpc.dylib", RTLD_NOW | RTLD_LOCAL);
+        }
+        if (!dl) {
+            dl = dlopen("/usr/local/lib/libcdsprpc.dylib", RTLD_NOW | RTLD_LOCAL);
+        }
         if (!dl) {
             fprintf(stderr, "baldur-aned: libcdsprpc.dylib not loaded (%s)\n", dlerror());
             return false;
