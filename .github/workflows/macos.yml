@@ -1,19 +1,37 @@
 name: macOS host checks
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 
 jobs:
   native:
-    runs-on: macos-latest
+    # Only a main push in the organization may select its shared runner.
+    # Keep PRs on hosted machines. Manual runs exercise Apple Silicon natively.
+    runs-on: >-
+      ${{ github.repository == 'UniXNU/NativeHexagon' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && 'unixnu' ||
+          github.event_name == 'workflow_dispatch' && 'macos-26' ||
+          'macos-26-intel' }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build FastRPC, smoke tools and ANE daemon
+      - name: Build and verify arm64 FastRPC, smoke tools and ANE binaries
+        shell: bash
         run: |
+          echo "Host: $(uname -m) on macOS $(sw_vers -productVersion)"
           sh scripts/build-baldur-cdsp-userspace.sh
           sh scripts/build-baldur-ane-daemon.sh
+          for file in out/cdsp-userspace/{libcdsprpc.dylib,cdsp-smoke,htp-smoke} \
+                      out/ane-userspace/{baldur-aned,baldur-ane-compare}; do
+            arch=$(xcrun lipo -archs "$file")
+            echo "$file: $arch"
+            test "$arch" = arm64
+            codesign --verify "$file"
+          done
       - name: Check both DSP profiles, HTP and MIL with ASan and UBSan
         shell: bash
         run: |
@@ -26,3 +44,20 @@ jobs:
           out/check-lowering
           clang++ -std=c++20 "${flags[@]}" "$ane"/{BaldurMilLowering,BaldurMilParser,check_baldur_mil_parser}.cpp -o out/check-parser
           out/check-parser
+
+  hexagon:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build v73 and v81 HVX modules and check QuRT ELF layout
+        env:
+          HEXAGON_CLANG: clang-22
+          HEXAGON_LD: ld.lld-22
+          LLVM_READELF: readelf
+          BH_WORKERS: '1'
+        run: |
+          for arch in v73 v81; do
+            HEXAGON_ARCH="$arch" sh scripts/build-baldur-htp.sh
+          done

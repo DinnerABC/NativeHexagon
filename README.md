@@ -26,7 +26,7 @@ NativeHexagon 从 [Y700 的 R175m 版本](https://github.com/PiPiGaui/UniXNU-bal
 
 ## 构建
 
-在装有 Xcode 命令行工具的 Apple Silicon Mac 上，从仓库根目录构建用户态组件。
+在装有 Xcode 命令行工具的 Mac 上，从仓库根目录构建 ARM64 用户态组件。Intel Mac 也可以交叉编译。
 
 ```sh
 sh scripts/build-baldur-ane-daemon.sh
@@ -55,4 +55,13 @@ out/cdsp-userspace/cdsp-smoke
 out/cdsp-userspace/htp-smoke
 ```
 
-确认 DMA 返回 `rw_ok=1`，HTP 报告正确的 `arch` 和 `HVX=128`，XOR 与 FP16 ADD + ReLU 都通过。macOS CI 验证用户态构建和主机算子，实机测试还需在设备上执行。
+确认 DMA 返回 `rw_ok=1`，HTP 报告正确的 `arch` 和 `HVX=128`，XOR 与 FP16 ADD + ReLU 都通过。
+
+## 持续集成
+
+[GitHub Actions](.github/workflows/macos.yml) 并行执行两项检查。
+
+- `native` 构建五个 macOS 产物，逐一核对 ARM64 架构和签名，再在主机上用 ASan 和 UBSan 测试设备配置、HTP 算子、MIL 解析和图转换。
+- `hexagon` 在 Linux 上用 LLVM 22 构建 v73 和 v81 的单线程 HVX 模块，核对目标架构和 QuRT ELF 布局。
+
+个人仓库的推送和所有 PR 默认使用 GitHub 托管的 Intel Mac。在 Actions 中手动运行 `macOS host checks` 可在 Apple Silicon 上复测。仅当工作流位于 `UniXNU/NativeHexagon` 且由 `main` 推送触发时，才会请求组织的 `unixnu` 执行机。以上检查均不替代平板实测。
