@@ -3,7 +3,7 @@
 # Build the Hexagon HVX skel without linking a host C library into the DSP image.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-src="$here/../package/BaldurHTP"
+src="$here/../package/QcomHtp"
 arch=${HEXAGON_ARCH:-v${BH_ARCH:-81}}
 if [ -n "${BH_ARCH:-}" ] && [ "$arch" != "v$BH_ARCH" ]; then
     echo "Conflicting HEXAGON_ARCH=$arch and BH_ARCH=$BH_ARCH" >&2

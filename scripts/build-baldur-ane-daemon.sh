@@ -4,7 +4,7 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-ANE_DIR="$SCRIPT_DIR/../package/BaldurANE"
+ANE_DIR="$SCRIPT_DIR/../package/NativeANE"
 OUT_DIR=${1:-"$SCRIPT_DIR/../out/ane-userspace"}
 mkdir -p "$OUT_DIR"
 prefix=baldur
