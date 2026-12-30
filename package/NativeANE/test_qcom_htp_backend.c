@@ -24,6 +24,8 @@ static int fake_invoke(void *sess, uint32_t handle, uint32_t sc,
 	g_last_is_dma[0] = args[1].is_dma;
 	g_last_is_dma[1] = args[2].is_dma;
 	g_last_is_dma[2] = args[3].is_dma;
+	for (unsigned i = 1; i <= 3; ++i)
+		assert(args[i].dma_span == ((args[i].len + 4095U) & ~4095U));
 	assert(args[1].dma_iova == 0x60200000U);
 	assert(args[3].dma_iova == 0x60210000U);
 	*dsp_rv = 0;

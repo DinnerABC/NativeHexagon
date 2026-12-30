@@ -246,7 +246,8 @@ static int qcom_htp_prepare(void *opaque, const void *plan_buf,
 	for (uint32_t i = 0; i < op_count; ++i) {
 		uint32_t op = lowered[i].op;
 		if (op == NATIVE_ANE_OP_LAYERNORM) model->w_bytes = 4U * lowered[i].k;
-		else if (op == NATIVE_ANE_OP_ADD || op == NATIVE_ANE_OP_MUL || op == NATIVE_ANE_OP_RMSNORM)
+		else if ((op == NATIVE_ANE_OP_ADD || op == NATIVE_ANE_OP_MUL ||
+		          op == NATIVE_ANE_OP_RMSNORM) && model->w_bytes < 2U * lowered[i].k)
 			model->w_bytes = 2U * lowered[i].k;
 	}
 	model->y_bytes = lowered[op_count - 1U].y + 2U * lowered[op_count - 1U].k;
@@ -269,14 +270,15 @@ static int qcom_htp_buffer_arg(struct baldur_cdsp_karg *arg,
 		return -QCOM_HTP_EINVAL;
 	if (buf->handle && (!buf->gpu_or_iova || buf->gpu_or_iova > UINT32_MAX ||
 	    buf->size - 1U > UINT32_MAX - buf->gpu_or_iova)) return -QCOM_HTP_EOVERFLOW;
-	if (buf->size > UINT32_MAX)
+	if (buf->handle && (buf->gpu_or_iova & 4095U)) return -QCOM_HTP_EINVAL;
+	if (buf->size > UINT32_MAX - (buf->handle ? 4095U : 0U))
 		return -QCOM_HTP_EOVERFLOW;
 
 	arg->ptr      = buf->cpu_va;
 	arg->len      = (uint32_t)buf->size;
 	arg->is_dma   = (buf->handle != 0U);
 	arg->dma_iova = arg->is_dma ? (uint32_t)buf->gpu_or_iova : 0U;
-	arg->dma_span = arg->is_dma ? arg->len : 0U;
+	arg->dma_span = arg->is_dma ? ((arg->len + 4095U) & ~4095U) : 0U;
 	return 0;
 }
 
