@@ -28,7 +28,7 @@ echo "Built $OUT_DIR/$prefix-aned"
 
 clang++ -std=c++20 -arch arm64 -O2 -fobjc-arc -Wall -Wextra \
     "$ANE_DIR/BaldurANESession.mm" "$ANE_DIR/baldur_ane_compare.mm" \
-    -framework Foundation -framework CoreML -framework IOKit -framework IOSurface \
+    -framework Foundation -framework CoreVideo -framework CoreML -framework IOKit -framework IOSurface \
     -o "$OUT_DIR/$prefix-ane-compare"
 codesign -f -s - --pagesize 16384 "$OUT_DIR/$prefix-ane-compare"
 echo "Built $OUT_DIR/$prefix-ane-compare"
