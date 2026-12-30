@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../package/QcomCdsp/BaldurCdspAbi.h"
@@ -339,6 +341,33 @@ connected_target(const struct nh_target **target)
 	return rc;
 }
 
+static bool
+pd_closes(unsigned *closed)
+{
+    char buf[1024]={0};
+    size_t len=sizeof(buf)-1;
+    if (sysctlbyname("hw.qcom_cdsp_status",buf,&len,NULL,0)) {
+        len=sizeof(buf)-1;
+        if (sysctlbyname("hw.baldur_cdsp_status",buf,&len,NULL,0)) return false;
+    }
+    const char *p=strstr(buf," close=");
+    unsigned errors;
+    return p && sscanf(p," close=%u/%u",closed,&errors)==2;
+}
+
+static void
+wait_pd_close(unsigned before,bool known)
+{
+    const uint64_t start=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    unsigned now=before;
+    while (clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start<6000000000ULL) {
+        if (known && pd_closes(&now) && now!=before) break;
+        usleep(100000);
+    }
+    fprintf(stderr,"CDSP: rejected CREATE, waited %llu ms for PD release, retrying once\n",
+            (unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start)/1000000));
+}
+
 static int
 ensure_attached_locked(void)
 {
@@ -359,7 +388,22 @@ ensure_attached_locked(void)
 
 		size_t outSz = sizeof(out);
 		const uint32_t sel = g_unsigned_pd ? BALDUR_CDSP_SEL_INIT_CREATE : BALDUR_CDSP_SEL_INIT_ATTACH;
+		const char *wait = getenv("NATIVE_HEXAGON_WAIT_IDLE");
+		const bool can_wait = g_unsigned_pd && wait && !strcmp(wait, "1");
+		unsigned before = 0;
+		bool known = can_wait && pd_closes(&before);
 		kern_return_t kr = IOConnectCallStructMethod(g_conn, sel, &req, sizeof(req), &out, &outSz);
+		/* An ANE client can retain the user PD for a five-second idle
+		 * window. Only isolated clients opting in to a blocking open
+		 * may retry a rejected CREATE. Never replay an invocation. */
+		if (can_wait &&
+		    kr == KERN_SUCCESS && outSz == sizeof(out) &&
+		    (uint32_t)out.dsp_retval == 0x80000421U) {
+			wait_pd_close(before,known);
+			memset(&out, 0, sizeof(out));
+			outSz = sizeof(out);
+			kr = IOConnectCallStructMethod(g_conn, sel, &req, sizeof(req), &out, &outSz);
+		}
 		if (kr != KERN_SUCCESS || outSz != sizeof(out) || out.dsp_retval != 0 || out.pd != req.pd) {
 			fprintf(stderr, "CDSP: attach/create failed sel=%u kr=0x%x rv=0x%x shell=%u attrs=%u\n",
 			        sel, (unsigned)kr, (unsigned)out.dsp_retval, req.file_size, req.attrs);
