@@ -486,6 +486,7 @@ int baldur_htp_skel_handle_invoke(uint64_t h, uint32_t sc, BhRpcArg *p)
 #ifdef __hexagon__
         *(U *)p[0].buf.pv |= BH_FEATURE_SPARSE;
 #if defined(__HVX__) && __HEXAGON_ARCH__ == 73
+        *(U *)p[0].buf.pv |= BH_FEATURE_MM32_PANEL;
 #if defined(BH_HMX_PROBE) && BH_WORKERS > 1
         *(U *)p[0].buf.pv |= 32U | BH_FEATURE_DENSE | BH_FEATURE_WIDE | BH_FEATURE_STREAM | BH_FEATURE_BLOCK; // packed MM and dense bursts
 #endif
