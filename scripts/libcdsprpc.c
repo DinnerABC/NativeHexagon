@@ -27,6 +27,7 @@
 
 #include "../package/QcomCdsp/BaldurCdspAbi.h"
 #include "../package/QcomCdsp/HexagonTarget.h"
+#include "../package/QcomCdsp/QcomHtpDirect.h"
 
 #define AEE_SUCCESS      0
 #define AEE_EFAILED      1
@@ -566,7 +567,7 @@ void rpcmem_free(void *po)
 	if (!po) return;
 	pthread_mutex_lock(&g_lock);
 	struct rpcmem_slot *s = find_rpcmem_by_ptr_locked(po);
-	if (s && g_conn != IO_OBJECT_NULL) {
+	if (s && s->va == po && g_conn != IO_OBJECT_NULL) {
 		if (!s->imported) {
 			(void)IOConnectUnmapMemory64(g_conn, s->handle, mach_task_self(),
 			                             (mach_vm_address_t)(uintptr_t)s->va);
@@ -676,6 +677,11 @@ int remote_handle_invoke(remote_handle h, uint32_t scalars, remote_arg *pra)
 
 	for (uint32_t i = 0U; i < nbufs; ++i) {
 		struct rpcmem_slot *s = find_rpcmem_by_ptr_locked(pra[i].buf.pv);
+		if (pra[i].buf.nLen > UINT32_MAX ||
+		    (s && pra[i].buf.nLen > s->size - ((uintptr_t)pra[i].buf.pv - (uintptr_t)s->va))) {
+			pthread_mutex_unlock(&g_lock);
+			return AEE_EBADPARM;
+		}
 		if (s && (((uintptr_t)pra[i].buf.pv - (uintptr_t)s->va) & 0xFFFU) == 0U) {
 			req.args[i].flags      = BALDUR_CDSP_ARG_DMA_HANDLE;
 			req.args[i].dma_handle = s->handle;
@@ -878,3 +884,46 @@ done:
 	return rc ? 1 : 0;
 }
 #endif
+
+/* Submit only to an already open v73 session. The caller owns three live
+ * rpcmem allocations. No implicit attach or fallback on dispatch failure. */
+int qcom_htp_direct_plan(uint64_t handle, const void *plan, size_t len,
+                         const void *x, const void *w, void *y)
+{
+    struct nh_direct_plan checked;
+    if (handle <= 2 || handle == 8 || handle > UINT32_MAX || !nh_direct_lower(plan, len, &checked))
+        return AEE_EBADPARM;
+    struct baldur_cdsp_invoke_req req = {0};
+    struct baldur_cdsp_invoke_out out = {0};
+    const void *buffers[] = {x,w,y};
+    req.handle = (uint32_t)handle;
+    req.sc = NH_DIRECT_SC;
+    req.nbufs = 4;
+    req.timeout_ms = 5000;
+    req.args[0].ptr = (uintptr_t)plan;
+    req.args[0].len = (uint32_t)len;
+    int rc = AEE_EBADPARM;
+    pthread_mutex_lock(&g_lock);
+    if (!g_attached || !g_target || g_target->arch != 73 || !g_listener_ready) goto done;
+    for (unsigned i=0;i<3;i++) {
+        struct rpcmem_slot *s = find_rpcmem_by_ptr_locked((void *)buffers[i]);
+        if (!s || s->size > UINT32_MAX) goto done;
+        uint64_t off = (uintptr_t)buffers[i] - (uintptr_t)s->va;
+        if (!nh_direct_range(s->iova,(uint32_t)s->size,off,checked.bytes[i],
+                             checked.bytes[i],s->imported,i==2)) goto done;
+        req.args[i+1].flags = BALDUR_CDSP_ARG_DMA_HANDLE;
+        req.args[i+1].dma_handle = s->handle;
+        req.args[i+1].len = checked.bytes[i];
+        req.args[i+1].ptr = off;
+    }
+    if (req.args[3].dma_handle == req.args[1].dma_handle ||
+        req.args[3].dma_handle == req.args[2].dma_handle) goto done;
+    size_t n = sizeof(out);
+    kern_return_t kr = IOConnectCallStructMethod(g_conn,BALDUR_CDSP_SEL_DIRECT_PLAN,
+                                                  &req,sizeof(req),&out,&n);
+    rc = kr == KERN_SUCCESS && n == sizeof(out) && !out.transport_rc ?
+         out.dsp_retval : AEE_EFAILED;
+done:
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
