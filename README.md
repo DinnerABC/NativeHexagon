@@ -75,3 +75,12 @@ out/cdsp-userspace/htp-smoke
 - `hexagon` 在 Linux 上用 LLVM 22 构建 v73 和 v81 的单线程 HVX 模块，核对目标架构和 QuRT ELF 布局。
 
 个人仓库的推送和所有 PR 默认使用 GitHub 托管的 Intel Mac。在 Actions 中手动运行 `macOS host checks` 可在 Apple Silicon 上复测。仅当工作流位于 `UniXNU/NativeHexagon` 且由 `main` 推送触发时，才会请求组织的 `unixnu` 执行机。以上检查均不替代平板实测。
+
+## 主机回归与可选执行路径
+
+`bash scripts/check-ane-host.sh` 使用 ASan 和 UBSan 检查计划边界、后端、MIL 解析、降低和 HTP 参考实现。设备测试工具单独编译。运行 `bash scripts/build-ane-local.sh /absolute/output/path` 可以构建独立 Session 和计算图探针。Plan v1 后端使用调用方提供的传输回调，不要求设备提供内核直通接口。
+
+- 默认构建不启用 HMX。v73 可设置 `BH_HMX_PROBE=1`、`BH_WORKERS=4`、`QURT_INCLUDE`、`BH_HMX_INC` 和 `BH_HMX_MC`。后两项应指向 SDK 的 HAP 头文件目录和支持 HMX 的 Qualcomm llvm-mc。v81 沿用 HVX 路径。
+- HMX 路径按模块返回的能力选择 FP16 Dense 计划，较大权重按列分块。设备和主机库需要匹配。单头归一化融合仅供实验，默认关闭。只有明确设置守护进程环境变量 `NATIVE_ANE_EXPERIMENTAL_BLOCK=1` 才会尝试匹配。该路径尚未通过完整的数值误差检查。
+- 独立客户端设置 `NATIVE_HEXAGON_WAIT_IDLE=1` 时，仅对指定的 User PD 创建拒绝等待最多约六秒并重试一次。推理请求不会重放。
+- `ANE_REUSE_IO=1` 是比较工具的输入输出复用选项。用服务端计数确认实际执行设备，Core ML 的 CPU+ANE 配置本身无法证明命中 DSP。
