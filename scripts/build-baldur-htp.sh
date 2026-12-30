@@ -60,6 +60,9 @@ for unit in kernels skel_entry; do
         -I "$out/include" "$@" -c "$src/$unit.c" -o "$out/$unit.o"
 done
 name=libbaldur_htp_skel.so
+case "${0##*/}" in
+    build-qcom-htp.sh) name=libqcom_htp_skel.so ;;
+esac
 "$ld" -shared -z max-page-size=0x1000 --no-rosegment -z norelro \
     -z separate-loadable-segments --hash-style=sysv -soname="$name" \
     "$out/skel_entry.o" "$out/kernels.o" -o "$out/$name"

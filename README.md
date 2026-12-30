@@ -33,6 +33,16 @@ sh scripts/build-baldur-ane-daemon.sh
 sh scripts/build-baldur-cdsp-userspace.sh
 ```
 
+### 通用命名与旧版兼容
+
+`sh scripts/build-native-ane-daemon.sh` 构建 `native-aned` 和 `native-ane-compare`。
+`sh scripts/build-qcom-cdsp-userspace.sh` 沿用现有的 FastRPC 库、安装名和测试工具。
+安装时只启用一份服务。使用 `package/BaldurANE/org.unixnu.native-aned.plist` 前先停用旧任务，并确保对应程序已安装。旧脚本和旧服务仍可使用。
+
+`build-qcom-htp.sh` 接受与 `build-baldur-htp.sh` 相同的参数，输出 `libqcom_htp_skel.so`。
+新版加载器先查架构目录，再查根目录。同一目录优先查通用名称，只有文件缺失才尝试下一项。
+旧加载器仍需旧文件名。两种新构建都导出原有和通用入口，守护进程继续使用旧 FastRPC URI 以兼容已安装的设备监听器。
+
 使用支持 Hexagon 的 LLVM 分别构建两种架构的模块。脚本可查找 Apple Silicon 上的 Homebrew LLVM 和 LLD，也可以通过 `HEXAGON_CLANG`、`HEXAGON_LD` 和 `LLVM_READELF` 指定路径。
 
 ```sh
